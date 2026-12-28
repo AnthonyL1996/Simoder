@@ -95,7 +95,7 @@ fn refresh_scbvh_from_raster(base: u32, raster: &PhysicsRaster) -> bool {
     ) else {
         return record_scbvh_refresh(false, "field-read-failed");
     };
-    if fw != raster.side || fh != raster.side || red != 2 || hscale_bits != 0x3700_0000 {
+    if fw != raster.side || fh != raster.side || red != 2 || hscale_bits != 0x3780_0000 {
         return record_scbvh_refresh(false, "dims-or-scale-mismatch");
     }
     for off in [0x30u32, 0x40, 0x88, 0x8C] {
@@ -381,7 +381,7 @@ impl PhysicsHeightSampler {
     /// Resolve the live Store A physics raster once for the current render frame.
     pub(super) fn acquire() -> Option<Self> {
         let (base, terrain_gfx) = resolve_loaded_terrain_gfx()?;
-        let flat_scale = read_struct::<f32>(terrain_gfx.wrapping_add(0x252E4) as usize)
+        let flat_scale = read_struct::<f32>(base.wrapping_add(0x00C3_E87C) as usize)
             .filter(|v| v.is_finite() && *v > 0.0)?;
         let max_scale = read_struct::<f32>(base.wrapping_add(0x00C3_E884) as usize)
             .filter(|v| v.is_finite() && *v > 0.0)?;
@@ -683,16 +683,20 @@ pub(super) fn write_sea_level_meters(level: f32) -> Result<f32, &'static str> {
     Ok(clamped)
 }
 
-/// Mark `cTerrainGfx+0x27A51` (control-map dirty flag) so `GenerateControlMap` runs next frame.
+/// Mark `cTerrainGfx+0x27A50` (`mbControlMapDirty`) and `cTerrainGfx+0x27A51`
+/// (`mbControlMapEnabled`) so `GenerateControlMap` and `LazyGenerateControlMapMips` run.
 pub(super) fn mark_control_map_dirty() -> bool {
     let Some((_, terrain_gfx)) = resolve_loaded_terrain_gfx() else {
         return false;
     };
-    let addr = terrain_gfx.wrapping_add(0x27A51) as *mut u8;
+    let dirty_addr = terrain_gfx.wrapping_add(0x27A50) as *mut u8;
+    let enabled_addr = terrain_gfx.wrapping_add(0x27A51) as *mut u8;
     // SAFETY: `resolve_loaded_terrain_gfx` verified the retail image, non-null `cTerrainGfx`,
-    // and `m_loaded != 0`; `+0x27A51` is the 1-byte `GenerateControlMap` dirty flag.
+    // and `m_loaded != 0`; `+0x27A50` (`mbControlMapDirty`) and `+0x27A51` (`mbControlMapEnabled`)
+    // are the 1-byte control-map refresh flags.
     unsafe {
-        std::ptr::write(addr, 1u8);
+        std::ptr::write(dirty_addr, 1u8);
+        std::ptr::write(enabled_addr, 1u8);
     }
     true
 }
@@ -759,14 +763,249 @@ pub(super) fn read_height_rect(x0: u32, y0: u32, w: u32, h: u32) -> Result<Vec<f
     Ok(out)
 }
 
-/// Write a row-major rectangle of world-space heights (meters) into Store A (`u16` raster)
-/// and mark `cTerrainGfx+0x27A51 = 1` for control-map round-trip.
+/// Read a row-major rectangle of original F0 template heights (meters) via retail
+/// `cTerrainGfx::PointSampleOriginalHeight` (`0x007E_FDD0`).
+pub(super) fn read_original_height_rect(
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+) -> Result<Vec<f32>, &'static str> {
+    let (base, terrain_gfx) = resolve_loaded_terrain_gfx().ok_or("terrain-not-loaded")?;
+    let m_regional = read_struct::<u8>(terrain_gfx.wrapping_add(0x27995) as usize).unwrap_or(0) != 0;
+    if m_regional {
+        return Err("regional-terrain-view");
+    }
+    let tile_ok =
+        read_struct::<i32>(terrain_gfx.wrapping_add(0x27988) as usize).is_some_and(|v| v >= 0);
+    let tile_ptr =
+        read_struct::<u32>(terrain_gfx.wrapping_add(0x25218) as usize).is_some_and(|v| v != 0);
+    if !tile_ok || !tile_ptr {
+        return Err("f0-tile-unavailable");
+    }
+    let raster = resolve_physics_raster(base, terrain_gfx)?;
+    let flat_scale = read_struct::<f32>(base.wrapping_add(0x00C3_E87C) as usize)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or("scale-unavailable")?;
+    let count = validate_height_rect(raster.side, x0, y0, w, h)?;
+
+    let point_sample: unsafe extern "thiscall" fn(*mut c_void, *const [f32; 3], *mut f32) -> u8 =
+        // SAFETY: `base` is the verified loaded module base for retail `10.3.6.0` and
+        // `0x007E_FDD0` is the validated `PointSampleOriginalHeight` offset.
+        unsafe { std::mem::transmute(base.wrapping_add(0x007E_FDD0) as usize) };
+
+    let side_f = raster.side as f32;
+    let mut out = Vec::with_capacity(count);
+    for dy in 0..h {
+        let row = y0 + dy;
+        let v = (row as f32 + 0.5) / side_f;
+        let wy = (v * 2.0 - 1.0) * flat_scale;
+        for dx in 0..w {
+            let col = x0 + dx;
+            let u = (col as f32 + 0.5) / side_f;
+            let wx = (u * 2.0 - 1.0) * flat_scale;
+            let pos = [wx, wy, 0.0f32];
+            let mut sample = 0.0f32;
+            // SAFETY: `terrain_gfx` passed `resolve_loaded_terrain_gfx` + F0 tile checks;
+            // `pos` and `sample` are valid stack locals.
+            let ok = unsafe { point_sample(terrain_gfx as *mut c_void, &pos, &mut sample) };
+            if ok == 0 || !sample.is_finite() {
+                return Err("f0-sample-failed");
+            }
+            out.push(sample);
+        }
+    }
+    Ok(out)
+}
+
+/// Resolved live ground `cTerrainSurface` eco map (`[surf+0x08]`) and lockable `D3DFMT_L16`
+/// eco texture (`[surf+0x0C]`).
+pub(super) struct LiveGroundEcoSurface {
+    pub terrain_gfx: u32,
+    pub eco_map: u32,
+    pub max_cell_value: i32,
+    pub eco_width: u32,
+    pub eco_height: u32,
+    pub cells_begin: u32,
+    pub d3d_tex: usize,
+}
+
+/// Resolve the live ground `GB::cEcoMap` + `IDirect3DTexture9*` (`D3DFMT_L16`) from
+/// `cTerrainGfx+0x28` (`cTerrainSurfaceList`) where `[surf+0xA4] != 0`.
+pub(super) fn resolve_ground_eco_surface() -> Option<LiveGroundEcoSurface> {
+    let (_, terrain_gfx) = resolve_loaded_terrain_gfx()?;
+    let list = terrain_gfx.wrapping_add(0x28);
+    let begin = read_struct::<u32>(list.wrapping_add(0x10) as usize).unwrap_or(0);
+    let end = read_struct::<u32>(list.wrapping_add(0x14) as usize).unwrap_or(0);
+    if begin == 0 || end <= begin {
+        return None;
+    }
+    let span = end - begin;
+    if span % 4 != 0 || span / 4 > 32 {
+        return None;
+    }
+    for i in 0..(span / 4) {
+        let surf = read_struct::<u32>(begin.wrapping_add(i * 4) as usize).unwrap_or(0);
+        if surf == 0 {
+            continue;
+        }
+        if read_struct::<u8>(surf.wrapping_add(0xA4) as usize).unwrap_or(0) == 0 {
+            continue;
+        }
+        let eco_map = read_struct::<u32>(surf.wrapping_add(0x08) as usize).unwrap_or(0);
+        if eco_map == 0 {
+            continue;
+        }
+        let max_cell_value = read_struct::<i32>(eco_map.wrapping_add(0x04) as usize).unwrap_or(0);
+        let eco_width = read_struct::<u32>(eco_map.wrapping_add(0x08) as usize).unwrap_or(0);
+        let eco_height = read_struct::<u32>(eco_map.wrapping_add(0x0C) as usize).unwrap_or(0);
+        if max_cell_value <= 0
+            || !(64..=4096).contains(&eco_width)
+            || !eco_width.is_power_of_two()
+            || eco_height != eco_width
+        {
+            continue;
+        }
+        let cells_begin = read_struct::<u32>(eco_map.wrapping_add(0x10) as usize).unwrap_or(0);
+        let cells_end = read_struct::<u32>(eco_map.wrapping_add(0x14) as usize).unwrap_or(0);
+        let required_bytes = eco_width.checked_mul(eco_height)?.checked_mul(4)?;
+        if cells_begin == 0
+            || cells_end < cells_begin
+            || (cells_end - cells_begin) < required_bytes
+        {
+            continue;
+        }
+        let tex_inst = read_struct::<u32>(surf.wrapping_add(0x0C) as usize).unwrap_or(0);
+        if tex_inst == 0 {
+            continue;
+        }
+        let desc = read_struct::<u32>(tex_inst as usize).unwrap_or(0);
+        if desc == 0 {
+            continue;
+        }
+        let format = read_struct::<u32>(desc as usize).unwrap_or(0);
+        let d3d_tex = read_struct::<u32>(desc.wrapping_add(0x08) as usize).unwrap_or(0) as usize;
+        let tex_w = u32::from(read_struct::<u16>(desc.wrapping_add(0x0C) as usize).unwrap_or(0));
+        let tex_h = u32::from(read_struct::<u16>(desc.wrapping_add(0x0E) as usize).unwrap_or(0));
+        if format == super::D3DFMT_L16
+            && d3d_tex != 0
+            && tex_w == eco_width
+            && tex_h == eco_height
+        {
+            return Some(LiveGroundEcoSurface {
+                terrain_gfx,
+                eco_map,
+                max_cell_value,
+                eco_width,
+                eco_height,
+                cells_begin,
+                d3d_tex,
+            });
+        }
+    }
+    None
+}
+
+/// Sync a Store A rectangle into the ground `GB::cEcoMap` by box-averaging corresponding cells.
+///
+/// Updates `mnTotalValue` (`+0x20`) and increments `mnRegionUpdateCount` (`+0x28`), returning the
+/// dirty eco-map rectangle `(ex0, ey0, ew, eh)` to upload into `mpEcoTexture`.
+fn sync_store_a_rect_to_eco_map(
+    raster: &PhysicsRaster,
+    eco: &LiveGroundEcoSurface,
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    let (ex0, ey0, ew, eh) =
+        super::map_store_a_rect_to_eco(raster.side, eco.eco_width, x0, y0, w, h)?;
+    let store_side = raster.side as usize;
+    let eco_w = eco.eco_width as usize;
+    let eco_h = eco.eco_height as usize;
+    let store_count = store_side.checked_mul(store_side)?;
+    let eco_count = eco_w.checked_mul(eco_h)?;
+
+    // SAFETY: `resolve_physics_raster` validated `[data_begin, data_end)` covers `store_count`
+    // `u16` samples, and `resolve_ground_eco_surface` validated `[cells_begin, cells_end)` covers
+    // `eco_count` `i32` cells.
+    let src_words =
+        unsafe { std::slice::from_raw_parts(raster.data_begin as *const u16, store_count) };
+    let dst_cells =
+        unsafe { std::slice::from_raw_parts_mut(eco.cells_begin as *mut i32, eco_count) };
+
+    let mut total_delta: i64 = 0;
+    for ey in ey0..(ey0 + eh) {
+        let sy0 = ((u64::from(ey) * store_side as u64) / eco_w as u64) as usize;
+        let sy1 = (((u64::from(ey + 1) * store_side as u64) + eco_w as u64 - 1) / eco_w as u64)
+            .min(store_side as u64) as usize;
+        let sy1 = sy1.max(sy0 + 1).min(store_side);
+        let dst_row = ey as usize * eco_w;
+        for ex in ex0..(ex0 + ew) {
+            let sx0 = ((u64::from(ex) * store_side as u64) / eco_w as u64) as usize;
+            let sx1 = (((u64::from(ex + 1) * store_side as u64) + eco_w as u64 - 1) / eco_w as u64)
+                .min(store_side as u64) as usize;
+            let sx1 = sx1.max(sx0 + 1).min(store_side);
+
+            let mut sum: u64 = 0;
+            let mut count: u64 = 0;
+            for sy in sy0..sy1 {
+                let row_base = sy * store_side;
+                for sx in sx0..sx1 {
+                    sum += u64::from(src_words[row_base + sx]);
+                    count += 1;
+                }
+            }
+            let avg = if count > 0 { sum / count } else { 0 };
+            let next_val = super::store_a_word_to_eco_cell(avg, eco.max_cell_value);
+            let idx = dst_row + ex as usize;
+            let prev_val = dst_cells[idx];
+            if next_val != prev_val {
+                dst_cells[idx] = next_val;
+                total_delta += i64::from(next_val) - i64::from(prev_val);
+            }
+        }
+    }
+
+    if total_delta != 0 {
+        let total_ptr = eco.eco_map.wrapping_add(0x20) as *mut i64;
+        // SAFETY: `eco_map` is a validated live `GB::cEcoMap*`; `+0x20` is `int64_t mnTotalValue`.
+        unsafe {
+            let prev_total = std::ptr::read_unaligned(total_ptr);
+            std::ptr::write_unaligned(total_ptr, prev_total.wrapping_add(total_delta));
+        }
+    }
+    let stamp_ptr = eco.eco_map.wrapping_add(0x28) as *mut u32;
+    // SAFETY: `eco_map` is a validated live `GB::cEcoMap*`; `+0x28` is `uint32_t mnRegionUpdateCount`.
+    unsafe {
+        let prev_stamp = std::ptr::read_unaligned(stamp_ptr);
+        std::ptr::write_unaligned(stamp_ptr, prev_stamp.wrapping_add(1));
+    }
+    Some((ex0, ey0, ew, eh))
+}
+
+/// Snapshot the entire ground `GB::cEcoMap` into `D3DFMT_L16` texels matching `SC::cGraphicsMap::Update`.
+pub(super) fn snapshot_eco_map_l16(eco: &LiveGroundEcoSurface) -> Option<Vec<u16>> {
+    let count = (eco.eco_width as usize).checked_mul(eco.eco_height as usize)?;
+    // SAFETY: `resolve_ground_eco_surface` verified `[cells_begin, cells_end)` covers `count` `i32`s.
+    let cells = unsafe { std::slice::from_raw_parts(eco.cells_begin as *const i32, count) };
+    let mut out = Vec::with_capacity(count);
+    for &cell in cells {
+        out.push(super::eco_cell_to_l16(cell, eco.max_cell_value));
+    }
+    Some(out)
+}
+
+/// Write a row-major rectangle of world-space heights (meters) into Store A (`u16` raster),
+/// sync the corresponding ground `mpEcoMap` cells, queue `mpEcoTexture` upload, and mark the
+/// control map dirty so `UpdateHeightMapRel` + `GenerateControlMap` update geometry cleanly.
 pub(super) fn write_height_rect(
     x0: u32,
     y0: u32,
     w: u32,
     h: u32,
     heights: &[f32],
+    defer_collision: bool,
 ) -> Result<usize, &'static str> {
     let (base, terrain_gfx) = resolve_loaded_terrain_gfx().ok_or("terrain-not-loaded")?;
     let raster = resolve_physics_raster(base, terrain_gfx)?;
@@ -802,131 +1041,99 @@ pub(super) fn write_height_rect(
             written += 1;
         }
     }
-    let _ = refresh_scbvh_from_raster(base, &raster);
-    super::request_height_rt_upload();
+    if !defer_collision {
+        let _ = refresh_scbvh_from_raster(base, &raster);
+    }
+    if let Some(eco) = resolve_ground_eco_surface()
+        && let Some((ex0, ey0, ew, eh)) =
+            sync_store_a_rect_to_eco_map(&raster, &eco, x0, y0, w, h)
+    {
+        super::queue_eco_texture_dirty_rect(terrain_gfx, ex0, ey0, ew, eh);
+    }
+    let _ = mark_control_map_dirty();
     Ok(written)
 }
 
-/// Read the full Store A physics raster normalized to `[0.0, 1.0]` `f32` values,
-/// resampled to `side × side` via a single bulk slice copy.
-pub(super) fn snapshot_normalized_height_f32(dst_side: u32) -> Option<Vec<f32>> {
-    if dst_side == 0 || dst_side > 4096 {
-        return None;
-    }
-    let (base, terrain_gfx) = resolve_loaded_terrain_gfx()?;
-    let raster = resolve_physics_raster(base, terrain_gfx).ok()?;
-    let src_side = raster.side as usize;
-    let dst = dst_side as usize;
-    let src_count = src_side.checked_mul(src_side)?;
-    // SAFETY: `resolve_physics_raster` verified the retail vtable chain, `side`, and
-    // `[data_begin, data_end)` backing span of at least `src_side * src_side * 2` bytes.
-    let src_words =
-        unsafe { std::slice::from_raw_parts(raster.data_begin as *const u16, src_count) };
-    let mut out = Vec::with_capacity(dst.saturating_mul(dst));
-    for y in 0..dst {
-        let sy = if dst == src_side {
-            y
-        } else {
-            ((y as u64) * (src_side as u64) / (dst as u64)) as usize
-        }
-        .min(src_side - 1);
-        let row_base = sy * src_side;
-        for x in 0..dst {
-            let sx = if dst == src_side {
-                x
-            } else {
-                ((x as u64) * (src_side as u64) / (dst as u64)) as usize
-            }
-            .min(src_side - 1);
-            out.push((src_words[row_base + sx] as f32) / 65_535.0);
-        }
-    }
-    Some(out)
+/// Immediately refresh Bullet `SCBvhHeightField` collision from the live Store A raster.
+pub(super) fn flush_collision() -> Result<bool, &'static str> {
+    let (base, terrain_gfx) = resolve_loaded_terrain_gfx().ok_or("terrain-not-loaded")?;
+    let raster = resolve_physics_raster(base, terrain_gfx)?;
+    Ok(refresh_scbvh_from_raster(base, &raster))
 }
 
-/// Read the full Store A physics raster normalized to `[0.0, 1.0]`, resampled to `dst_side × dst_side`.
-///
-/// Matches the GPU `D3DFMT_R32F` height-RT normalized encoding `(z - height_bias) / max_scale`
-/// (`T-brush-gpu-re-report.md`).
-#[allow(dead_code)]
-pub(super) fn snapshot_normalized_height_rt(dst_side: u32) -> Option<Vec<u8>> {
-    if dst_side == 0 || dst_side > 4096 {
-        return None;
+/// Restore the entire Store A physics raster from the region template's original F0 height map
+/// via retail `cTerrainGfx::PointSampleOriginalHeight` (`0x007E_FDD0`), refresh SCBvh collision,
+/// sync the full ground `mpEcoMap`, and queue a full `mpEcoTexture` upload.
+pub(super) fn reset_to_original() -> Result<usize, &'static str> {
+    let (base, terrain_gfx) = resolve_loaded_terrain_gfx().ok_or("terrain-not-loaded")?;
+    let m_regional = read_struct::<u8>(terrain_gfx.wrapping_add(0x27995) as usize).unwrap_or(0) != 0;
+    if m_regional {
+        return Err("regional-terrain-view");
     }
-    let (base, terrain_gfx) = resolve_loaded_terrain_gfx()?;
-    let raster = resolve_physics_raster(base, terrain_gfx).ok()?;
-    let src_side = raster.side as usize;
-    let dst = dst_side as usize;
-    let mut bytes = Vec::with_capacity(dst.saturating_mul(dst).saturating_mul(4));
-    for y in 0..dst {
-        let sy = if dst == src_side {
-            y
-        } else {
-            ((y as u64) * (src_side as u64) / (dst as u64)) as usize
-        }
-        .min(src_side - 1);
-        let row_base = sy * src_side;
-        for x in 0..dst {
-            let sx = if dst == src_side {
-                x
-            } else {
-                ((x as u64) * (src_side as u64) / (dst as u64)) as usize
-            }
-            .min(src_side - 1);
-            let idx = row_base + sx;
-            let addr = raster.data_begin.wrapping_add((idx * 2) as u32) as usize;
-            let word = read_struct::<u16>(addr)?;
-            let norm = (word as f32) / 65_535.0;
-            bytes.extend_from_slice(&norm.to_le_bytes());
-        }
+    let tile_ok =
+        read_struct::<i32>(terrain_gfx.wrapping_add(0x27988) as usize).is_some_and(|v| v >= 0);
+    let tile_ptr =
+        read_struct::<u32>(terrain_gfx.wrapping_add(0x25218) as usize).is_some_and(|v| v != 0);
+    if !tile_ok || !tile_ptr {
+        return Err("f0-tile-unavailable");
     }
-    Some(bytes)
-}
+    let raster = resolve_physics_raster(base, terrain_gfx)?;
+    let flat_scale = read_struct::<f32>(base.wrapping_add(0x00C3_E87C) as usize)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or("scale-unavailable")?;
+    let max_scale = read_struct::<f32>(base.wrapping_add(0x00C3_E884) as usize)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or("scale-unavailable")?;
+    let height_bias = read_struct::<f32>(base.wrapping_add(0x00C3_E888) as usize)
+        .filter(|v| v.is_finite())
+        .ok_or("bias-unavailable")?;
 
-/// Read the full Store A physics raster packed as `[R, G]` height pairs (`dst_side × dst_side × 2`)
-/// matching `controlMapRT` (`0x92CFE28`): `R = floor(v * 255)`, `G = floor(frac(v * 255) * 255)`.
-///
-/// Uses a single bulk slice copy of the validated Store A buffer (avoids millions of per-cell probes).
-#[allow(dead_code)]
-pub(super) fn snapshot_control_map_rg(dst_side: u32) -> Option<Vec<u8>> {
-    if dst_side == 0 || dst_side > 4096 {
-        return None;
-    }
-    let (base, terrain_gfx) = resolve_loaded_terrain_gfx()?;
-    let raster = resolve_physics_raster(base, terrain_gfx).ok()?;
-    let src_side = raster.side as usize;
-    let dst = dst_side as usize;
-    let src_count = src_side.checked_mul(src_side)?;
-    // SAFETY: `resolve_physics_raster` verified the retail vtable chain, `side`, and
-    // `[data_begin, data_end)` backing span of at least `src_side * src_side * 2` bytes.
-    let src_words = unsafe {
-        std::slice::from_raw_parts(raster.data_begin as *const u16, src_count)
-    };
-    let mut bytes = Vec::with_capacity(dst.saturating_mul(dst).saturating_mul(2));
-    for y in 0..dst {
-        let sy = if dst == src_side {
-            y
-        } else {
-            ((y as u64) * (src_side as u64) / (dst as u64)) as usize
-        }
-        .min(src_side - 1);
-        let row_base = sy * src_side;
-        for x in 0..dst {
-            let sx = if dst == src_side {
-                x
-            } else {
-                ((x as u64) * (src_side as u64) / (dst as u64)) as usize
+    let point_sample: unsafe extern "thiscall" fn(*mut c_void, *const [f32; 3], *mut f32) -> u8 =
+        // SAFETY: `base` is the verified loaded module base for retail `10.3.6.0` and
+        // `0x007E_FDD0` is the validated `PointSampleOriginalHeight` offset.
+        unsafe { std::mem::transmute(base.wrapping_add(0x007E_FDD0) as usize) };
+
+    let side = raster.side;
+    let side_f = side as f32;
+    let mut written = 0usize;
+    for row in 0..side {
+        let v = (row as f32 + 0.5) / side_f;
+        let wy = (v * 2.0 - 1.0) * flat_scale;
+        let row_base = row.wrapping_mul(side);
+        for col in 0..side {
+            let u = (col as f32 + 0.5) / side_f;
+            let wx = (u * 2.0 - 1.0) * flat_scale;
+            let pos = [wx, wy, 0.0f32];
+            let mut out = 0.0f32;
+            // SAFETY: `terrain_gfx` passed `resolve_loaded_terrain_gfx` + F0 tile checks;
+            // `pos` and `out` are valid stack locals.
+            let ok = unsafe { point_sample(terrain_gfx as *mut c_void, &pos, &mut out) };
+            if ok != 0 && out.is_finite() {
+                let norm = ((out - height_bias) / max_scale).clamp(0.0, 1.0);
+                let word = (norm * 65_535.0).round() as u16;
+                let idx = row_base.wrapping_add(col);
+                let addr = raster.data_begin.wrapping_add(idx.wrapping_mul(2)) as *mut u16;
+                // SAFETY: `resolve_physics_raster` verified `[data_begin, data_end)` covers
+                // `side * side` `u16` elements.
+                unsafe {
+                    std::ptr::write_unaligned(addr, word);
+                }
+                written += 1;
             }
-            .min(src_side - 1);
-            let word = src_words[row_base + sx];
-            let scaled = ((word as f32) / 65_535.0).clamp(0.0, 1.0) * 255.0;
-            let r = scaled.floor().clamp(0.0, 255.0) as u8;
-            let g = ((scaled - r as f32) * 255.0).floor().clamp(0.0, 255.0) as u8;
-            bytes.push(r);
-            bytes.push(g);
         }
     }
-    Some(bytes)
+    if written == 0 {
+        return Err("f0-sample-failed");
+    }
+    let _ = refresh_scbvh_from_raster(base, &raster);
+    if let Some(eco) = resolve_ground_eco_surface()
+        && let Some((ex0, ey0, ew, eh)) =
+            sync_store_a_rect_to_eco_map(&raster, &eco, 0, 0, raster.side, raster.side)
+    {
+        super::queue_eco_texture_dirty_rect(terrain_gfx, ex0, ey0, ew, eh);
+    }
+    let _ = mark_control_map_dirty();
+    Ok(written)
 }
 
 /// Return the Store A physics `u16` raster side when terrain is loaded.

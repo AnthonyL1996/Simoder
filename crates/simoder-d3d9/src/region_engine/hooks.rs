@@ -1072,7 +1072,9 @@ unsafe extern "thiscall" fn observe_forest_top_down_textures(this: usize, arg1: 
 unsafe extern "thiscall" fn observe_terrain_page_update(this: usize, arg1: u32, arg2: u32) {
     use super::forest_rt::{PAGE_DIRTY_OFFSET, PAGE_LOAD_STAGE_OFFSET, forest_page_needs_dirty};
 
-    if global_region_registry().is_custom_active() {
+    let forest_active = global_region_registry().is_custom_active();
+    let terrain_restamp = super::height_probe::should_restamp_terrain_page();
+    if forest_active || terrain_restamp {
         // SAFETY: `this` is the live `cTerrainPage` receiver passed in ECX to the verified
         // `10.3.6.0` `cTerrainPage::Update` entry; `+0x44` is its verified u32 load-stage field and
         // `+0x54` its verified dirty byte. Both are direct in-process accesses on the same render
@@ -1080,7 +1082,9 @@ unsafe extern "thiscall" fn observe_terrain_page_update(this: usize, arg1: u32, 
         let stage = unsafe {
             std::ptr::read_unaligned(this.wrapping_add(PAGE_LOAD_STAGE_OFFSET) as *const u32)
         };
-        if forest_page_needs_dirty(stage, false) {
+        if (forest_active && forest_page_needs_dirty(stage, false))
+            || (terrain_restamp && stage != 0)
+        {
             // SAFETY: Same live receiver and verified dirty-byte offset; the page is owned by
             // the render thread until the retail Update body runs below.
             unsafe {

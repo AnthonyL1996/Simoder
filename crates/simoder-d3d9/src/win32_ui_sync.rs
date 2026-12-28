@@ -137,6 +137,15 @@ pub(crate) fn script_reload_statuses() -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
+/// Drain queued world-pointer events without running EAWebKit JS evaluation.
+pub(crate) fn dispatch_pending_world_pointer_events() {
+    if crate::base_bridge::world_pointer::has_pending_events()
+        && let Some(base) = base_host_slot().lock().as_ref()
+    {
+        base.dispatch_world_pointer_events();
+    }
+}
+
 pub(crate) fn base_host_slot() -> &'static Mutex<Option<BaseRuntimeHost>> {
     BASE_HOST_SLOT.get_or_init(|| Mutex::new(None))
 }
@@ -1686,6 +1695,11 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
         );
     }
     tick_javascript();
+    if crate::base_bridge::world_pointer::has_pending_events()
+        && let Some(base) = base_host_slot().lock().as_ref()
+    {
+        base.dispatch_world_pointer_events();
+    }
     if !is_eawebkit_bridge_ready() {
         return;
     }

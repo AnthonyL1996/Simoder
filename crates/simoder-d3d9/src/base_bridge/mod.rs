@@ -16,6 +16,7 @@ mod settings_bindings;
 mod symbol_bindings;
 pub(crate) mod time_bindings;
 mod world_overlay_bindings;
+pub(crate) mod world_pointer;
 
 pub use region_reload::{
     REGION_HOT_RELOAD_REFUSED, RegionDeclaration, RegionReloadDecision, evaluate_region_hot_reload,
@@ -1182,6 +1183,12 @@ impl BaseRuntimeHost {
         {
             api.set("worldOverlay", mod_wo).map_err(|e| e.to_string())?;
         }
+        if let Ok(wt_svc) = services.get::<Table>("world-tool")
+            && let Ok(wt_for_mod) = wt_svc.get::<Function>("forMod")
+            && let Ok(mod_wt) = wt_for_mod.call::<Table>((mod_id, generation))
+        {
+            api.set("worldTool", mod_wt).map_err(|e| e.to_string())?;
+        }
         Ok(api)
     }
 
@@ -1198,6 +1205,18 @@ impl BaseRuntimeHost {
         false
     }
 
+    /// Drain queued world-space pointer events through `Simoder-Base`'s `world-tool` service.
+    pub fn dispatch_world_pointer_events(&self) {
+        let lua = self.lua.lock();
+        if let Ok(exports) = lua.globals().get::<Table>("__simoder_base_exports")
+            && let Ok(services) = exports.get::<Table>("services")
+            && let Ok(wt) = services.get::<Table>("world-tool")
+            && let Ok(poll) = wt.get::<Function>("poll")
+        {
+            let _ = poll.call::<()>(());
+        }
+    }
+
     /// Revoke all UI patches, windows, devTools, interfaces, keybinds, and game flags owned by `mod_id`.
     ///
     /// The mod's `onDisable()` runs first, while its capabilities are still live: a mod that owns a
@@ -1211,6 +1230,7 @@ impl BaseRuntimeHost {
         self.prop_host.clear_owner_script_overrides(mod_id);
         self.engine_subscriptions.revoke(mod_id);
         crate::region_engine::height_probe::world_overlay::clear_owner(mod_id);
+        world_pointer::clear_owner(mod_id);
         let _ = crate::region_engine::global_region_registry().unregister_owner_profiles(mod_id);
         // Unloading a mod must remove every detour it installed; the registry owns the teardown so
         // no trampoline survives a disable.
@@ -1229,6 +1249,7 @@ impl BaseRuntimeHost {
                 "mod-interfaces",
                 "keybind-dispatcher",
                 "world-overlay",
+                "world-tool",
             ] {
                 if let Ok(svc) = services.get::<Table>(svc_name)
                     && let Ok(revoke) = svc.get::<Function>("revokeMod")
@@ -1243,6 +1264,7 @@ impl BaseRuntimeHost {
     /// Invoke every mod's `onDisable()` and then `exports.onDisable()` during clean shutdown.
     pub fn shutdown(&self) {
         crate::region_engine::height_probe::world_overlay::clear_all();
+        world_pointer::clear_all();
         let lua = self.lua.lock();
         let interface_owners: Vec<String> = self.mod_loaders.lock().keys().cloned().collect();
         let lifecycles = std::mem::take(&mut *self.mod_lifecycles.lock());
@@ -1569,7 +1591,9 @@ fn build_water_api(lua: &Lua) -> Result<Table, String> {
     Ok(api)
 }
 
-/// Build the frozen generic `api.terrain` primitive (`getInfo`, `readHeightRect`, `writeHeightRect`, `markDirty`).
+/// Build the frozen generic `api.terrain` primitive (`getInfo`, `readHeightRect`,
+/// `readOriginalHeightRect`, `writeHeightRect`, `flushCollision`, `markDirty`, `resetToOriginal`,
+/// `raycastCursor`).
 ///
 /// Brush modes, falloff curves, hardness, costs, and undo/redo live in Base/mods, never in the host.
 fn build_terrain_api(lua: &Lua) -> Result<Table, String> {
@@ -1612,9 +1636,26 @@ fn build_terrain_api(lua: &Lua) -> Result<Table, String> {
     )
     .map_err(|e| e.to_string())?;
     api.set(
+        "readOriginalHeightRect",
+        lua.create_function(|lua, (x0, y0, w, h): (u32, u32, u32, u32)| {
+            match height_probe::live_read_original_height_rect(x0, y0, w, h) {
+                Ok(values) => {
+                    let out = lua.create_table_with_capacity(values.len(), 0)?;
+                    for (i, z) in values.into_iter().enumerate() {
+                        out.raw_set(i + 1, z)?;
+                    }
+                    Ok((Some(out), Option::<String>::None))
+                }
+                Err(reason) => Ok((None, Some(reason.to_string()))),
+            }
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
         "writeHeightRect",
         lua.create_function(
-            |_, (x0, y0, w, h, heights): (u32, u32, u32, u32, Table)| {
+            |_, (x0, y0, w, h, heights, defer_collision): (u32, u32, u32, u32, Table, Option<bool>)| {
                 let len = heights.raw_len();
                 if len > height_probe::MAX_HEIGHT_RECT_CELLS {
                     return Ok((None, Some("rect-too-large".to_string())));
@@ -1624,7 +1665,14 @@ fn build_terrain_api(lua: &Lua) -> Result<Table, String> {
                     let z: f64 = heights.raw_get(i)?;
                     buf.push(z as f32);
                 }
-                match height_probe::live_write_height_rect(x0, y0, w, h, &buf) {
+                match height_probe::live_write_height_rect(
+                    x0,
+                    y0,
+                    w,
+                    h,
+                    &buf,
+                    defer_collision.unwrap_or(false),
+                ) {
                     Ok(written) => Ok((Some(written), Option::<String>::None)),
                     Err(reason) => Ok((None, Some(reason.to_string()))),
                 }
@@ -1634,9 +1682,27 @@ fn build_terrain_api(lua: &Lua) -> Result<Table, String> {
     )
     .map_err(|e| e.to_string())?;
     api.set(
+        "flushCollision",
+        lua.create_function(|_, ()| match height_probe::live_flush_collision() {
+            Ok(ok) => Ok((Some(ok), Option::<String>::None)),
+            Err(reason) => Ok((None, Some(reason.to_string()))),
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
         "markDirty",
         lua.create_function(|_, ()| Ok(height_probe::mark_live_control_map_dirty()))
             .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "resetToOriginal",
+        lua.create_function(|_, ()| match height_probe::live_reset_to_original() {
+            Ok(written) => Ok((Some(written), Option::<String>::None)),
+            Err(reason) => Ok((None, Some(reason.to_string()))),
+        })
+        .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     api.set(

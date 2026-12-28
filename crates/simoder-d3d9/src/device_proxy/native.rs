@@ -139,13 +139,18 @@ unsafe extern "C" {
         height: u32,
         pixels: *const u8,
     ) -> i32;
-    fn simoder_d3d9_proxy_upload_height_surface(
-        device: usize,
-        surface: usize,
-        norm_heights: *const f32,
+    fn simoder_d3d9_proxy_upload_l16_texture(
+        texture: usize,
         width: u32,
         height: u32,
-        update_staging: u32,
+        x0: u32,
+        y0: u32,
+        rect_w: u32,
+        rect_h: u32,
+        full_l16: *const u16,
+        out_stage: *mut u32,
+        out_pool: *mut u32,
+        out_usage: *mut u32,
     ) -> i32;
     fn simoder_d3d9_proxy_release_height_staging();
     #[allow(dead_code)]
@@ -465,36 +470,77 @@ pub(crate) fn upload_rgba8_texture(
     unsafe { simoder_d3d9_proxy_upload_rgba8(device, texture, width, height, pixels.as_ptr()) >= 0 }
 }
 
-/// Upload normalized `[0.0, 1.0]` height values onto the exact live `cTerrainHeightMap`
-/// `IDirect3DSurface9*` (`D3DFMT_R32F` or `D3DFMT_L16`) using a cached `SYSTEMMEM` staging surface.
-pub(crate) fn upload_height_surface(
-    device: usize,
-    surface: usize,
-    norm_heights: &[f32],
+/// Result returned by [`upload_l16_texture`] for native `D3DFMT_L16` eco-texture updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct L16UploadOutcome {
+    /// D3D9 `HRESULT` returned by the upload or validation step.
+    pub hr: i32,
+    /// Failing stage (`0` on success, `1` desc/pool, `2` staging, `3` lock, `4` UpdateTexture).
+    pub stage: u32,
+    /// Reported `D3DPOOL` value from `GetLevelDesc`.
+    pub pool: u32,
+    /// Reported `D3DUSAGE` bitmask from `GetLevelDesc`.
+    pub usage: u32,
+}
+
+/// Upload `D3DFMT_L16` eco-map texels into a live lockable `mpEcoTexture`.
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upload_l16_texture(
+    texture: usize,
     width: u32,
     height: u32,
-    update_staging: bool,
-) -> i32 {
+    x0: u32,
+    y0: u32,
+    rect_w: u32,
+    rect_h: u32,
+    full_l16: &[u16],
+) -> L16UploadOutcome {
     let expected = (width as usize).saturating_mul(height as usize);
-    if device == 0 || surface == 0 || width == 0 || height == 0 || norm_heights.len() < expected {
-        return -2005530516; // D3DERR_INVALIDCALL
+    if texture == 0
+        || width == 0
+        || height == 0
+        || rect_w == 0
+        || rect_h == 0
+        || full_l16.len() < expected
+    {
+        return L16UploadOutcome {
+            hr: -2005530516, // D3DERR_INVALIDCALL
+            stage: 0,
+            pool: 0,
+            usage: 0,
+        };
     }
-    // SAFETY: `norm_heights` holds at least `width * height` readable `f32` values.
-    unsafe {
-        simoder_d3d9_proxy_upload_height_surface(
-            device,
-            surface,
-            norm_heights.as_ptr(),
+    let mut stage = 0u32;
+    let mut pool = 0u32;
+    let mut usage = 0u32;
+    // SAFETY: `full_l16` holds at least `width * height` readable `u16` values.
+    let hr = unsafe {
+        simoder_d3d9_proxy_upload_l16_texture(
+            texture,
             width,
             height,
-            u32::from(update_staging),
+            x0,
+            y0,
+            rect_w,
+            rect_h,
+            full_l16.as_ptr(),
+            &mut stage,
+            &mut pool,
+            &mut usage,
         )
+    };
+    L16UploadOutcome {
+        hr,
+        stage,
+        pool,
+        usage,
     }
 }
 
-/// Release the cached `SYSTEMMEM` height staging surface across device resets.
+/// Release the cached `SYSTEMMEM` eco-texture staging texture across device resets.
 pub(crate) fn release_height_staging() {
-    // SAFETY: Releases the optional cached staging surface if allocated.
+    // SAFETY: Releases the optional cached staging texture if allocated.
     unsafe { simoder_d3d9_proxy_release_height_staging() };
 }
 

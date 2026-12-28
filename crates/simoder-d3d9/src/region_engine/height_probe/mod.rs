@@ -4,7 +4,7 @@
 //! request, `on_present_before` executes it on the render thread, and the
 //! caller receives an owned [`LiveHeightProbeSnapshot`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg(all(windows, target_arch = "x86", not(test)))]
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,10 @@ pub mod world_overlay;
 /// Water plane model identifier reported to MCP clients.
 pub const WATER_PLANE_MODEL: &str = "per-city-scalar";
 
-/// D3D9 constants for matching the live `cTerrainHeightMap` render target (`T-brush-gpu-re-report.md`).
+/// D3D9 constants for matching live `controlMap*` render targets and `mpEcoTexture`.
 const D3DFMT_A8R8G8B8: u32 = 21;
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+const D3DFMT_L16: u32 = 81;
 const D3DUSAGE_RENDERTARGET: u32 = 1;
 const D3DPOOL_DEFAULT: u32 = 0;
 /// Verified `controlMap*` resource tags from `graph-names.txt` and `sc13modloader.log`.
@@ -34,72 +36,258 @@ struct HeightRtTarget {
     _side: u32,
 }
 
+/// Coalesced dirty rectangle targeting a specific loaded `cTerrainGfx`'s `mpEcoTexture`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EcoDirtyRect {
+    /// Owning `cTerrainGfx` pointer at the time of the edit.
+    pub terrain_gfx: u32,
+    /// Inclusive minimum X texel coordinate.
+    pub x0: u32,
+    /// Inclusive minimum Y texel coordinate.
+    pub y0: u32,
+    /// Exclusive maximum X texel coordinate.
+    pub x1: u32,
+    /// Exclusive maximum Y texel coordinate.
+    pub y1: u32,
+}
+
+impl EcoDirtyRect {
+    /// Merge `other` into `self` if both belong to the same `terrain_gfx`; otherwise replace `self`.
+    pub(crate) fn merge(&mut self, other: Self) {
+        if self.terrain_gfx != other.terrain_gfx {
+            *self = other;
+            return;
+        }
+        self.x0 = self.x0.min(other.x0);
+        self.y0 = self.y0.min(other.y0);
+        self.x1 = self.x1.max(other.x1);
+        self.y1 = self.y1.max(other.y1);
+    }
+}
+
+/// Map a Store A rectangle `(x0, y0, w, h)` linearly onto an eco-map grid `(ex0, ey0, ew, eh)`.
+pub(crate) fn map_store_a_rect_to_eco(
+    store_side: u32,
+    eco_side: u32,
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    if store_side == 0 || eco_side == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    let x1 = x0.checked_add(w)?;
+    let y1 = y0.checked_add(h)?;
+    if x1 > store_side || y1 > store_side {
+        return None;
+    }
+    let ex0 = ((u64::from(x0) * u64::from(eco_side)) / u64::from(store_side)) as u32;
+    let ey0 = ((u64::from(y0) * u64::from(eco_side)) / u64::from(store_side)) as u32;
+    let ex1 = (((u64::from(x1) * u64::from(eco_side)) + u64::from(store_side) - 1)
+        / u64::from(store_side)) as u32;
+    let ey1 = (((u64::from(y1) * u64::from(eco_side)) + u64::from(store_side) - 1)
+        / u64::from(store_side)) as u32;
+    let ex1 = ex1.clamp(ex0.saturating_add(1), eco_side);
+    let ey1 = ey1.clamp(ey0.saturating_add(1), eco_side);
+    Some((ex0, ey0, ex1 - ex0, ey1 - ey0))
+}
+
+/// Convert an averaged Store A `u16` height word to a clamped `GB::cEcoMap` integer cell value.
+pub(crate) fn store_a_word_to_eco_cell(avg_u16: u64, max_cell_value: i32) -> i32 {
+    if max_cell_value <= 0 {
+        return 0;
+    }
+    let max_u = max_cell_value as u64;
+    let clamped = avg_u16.min(65_535);
+    let scaled = (clamped * max_u + 32_767) / 65_535;
+    scaled.min(max_u) as i32
+}
+
+/// Convert a `GB::cEcoMap` cell value to a `D3DFMT_L16` texel matching `SC::cGraphicsMap::Update`.
+pub(crate) fn eco_cell_to_l16(cell: i32, max_cell_value: i32) -> u16 {
+    if max_cell_value <= 0 {
+        return 0;
+    }
+    let clamped = cell.clamp(0, max_cell_value) as u64;
+    let max_u = max_cell_value as u64;
+    ((clamped * 65_535) / max_u).min(65_535) as u16
+}
+
 static ACTIVE_TEXTURE_TAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static CONTROL_MAP_TARGETS: Mutex<Vec<HeightRtTarget>> = parking_lot::const_mutex(Vec::new());
-static HEIGHT_RT_UPLOAD_PENDING: AtomicBool = AtomicBool::new(false);
 static IN_HEIGHT_MAP_REL: AtomicBool = AtomicBool::new(false);
-static HEIGHT_EDIT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static LAST_UPLOADED_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static HEIGHT_MAP_REL_ENTRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static LAST_HEIGHT_SURFACE: Mutex<Option<(usize, usize)>> = parking_lot::const_mutex(None);
-static HEIGHT_F32_CACHE: Mutex<(u32, u64, Vec<f32>)> = parking_lot::const_mutex((0, 0, Vec::new()));
+static HEIGHT_MAP_REL_ENTRIES: AtomicU64 = AtomicU64::new(0);
+static PENDING_ECO_UPLOAD: Mutex<Option<EcoDirtyRect>> = parking_lot::const_mutex(None);
+static ECO_UPLOAD_COUNT: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+static LOGGED_ECO_UPLOAD_OK: AtomicBool = AtomicBool::new(false);
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+static LOGGED_ECO_UPLOAD_ERR: AtomicBool = AtomicBool::new(false);
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+static LOGGED_ECO_UPLOAD_MISSING: AtomicBool = AtomicBool::new(false);
+/// Number of subsequent frames to keep `GenerateControlMap`, `LazyGenerateControlMapMips`,
+/// and `cTerrainPage::Update` (`page + 0x54`) armed after an `mpEcoTexture` upload.
+const TERRAIN_RESTAMP_WINDOW_FRAMES: u32 = 3;
+static PENDING_TERRAIN_RESTAMP_FRAMES: AtomicU32 = AtomicU32::new(0);
+
+/// Arm the multi-frame terrain restamp window so `Surface 1` → `controlMapRT` → SVT pages
+/// update cleanly even when `GenerateControlMap` executes before `UpdateHeightMaps`.
+pub(crate) fn arm_terrain_restamp_window() {
+    PENDING_TERRAIN_RESTAMP_FRAMES.store(TERRAIN_RESTAMP_WINDOW_FRAMES, Ordering::Release);
+}
+
+/// Return `true` while active terrain pages should be marked dirty for immediate restamping.
+pub(crate) fn should_restamp_terrain_page() -> bool {
+    PENDING_TERRAIN_RESTAMP_FRAMES.load(Ordering::Acquire) > 0
+}
+
+/// Decrement the pending restamp window by one frame, returning `true` if frames still remain.
+pub(crate) fn advance_terrain_restamp_window() -> bool {
+    let mut still_active = false;
+    let _ = PENDING_TERRAIN_RESTAMP_FRAMES.fetch_update(
+        Ordering::AcqRel,
+        Ordering::Acquire,
+        |cur| {
+            if cur == 0 {
+                still_active = false;
+                None
+            } else {
+                let next = cur - 1;
+                still_active = next > 0;
+                Some(next)
+            }
+        },
+    );
+    still_active
+}
+
+/// Queue a dirty eco-map rectangle for upload to `mpEcoTexture` on the next `Present`.
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+pub(crate) fn queue_eco_texture_dirty_rect(terrain_gfx: u32, x0: u32, y0: u32, w: u32, h: u32) {
+    if terrain_gfx == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let Some(x1) = x0.checked_add(w) else {
+        return;
+    };
+    let Some(y1) = y0.checked_add(h) else {
+        return;
+    };
+    let incoming = EcoDirtyRect {
+        terrain_gfx,
+        x0,
+        y0,
+        x1,
+        y1,
+    };
+    let mut slot = PENDING_ECO_UPLOAD.lock();
+    if let Some(existing) = slot.as_mut() {
+        existing.merge(incoming);
+    } else {
+        *slot = Some(incoming);
+    }
+}
 
 /// Swap the active `cTextureManager::CreateTexture` resource tag and return the previous value.
 pub(crate) fn swap_active_texture_tag(tag: u32) -> u32 {
     ACTIVE_TEXTURE_TAG.swap(tag, Ordering::AcqRel)
 }
 
-/// Mark entry into `cTerrainHeightMap::UpdateHeightMapRel/Abs` so `on_set_render_target` captures `[hm+0x38]`.
+/// Mark entry into `cTerrainHeightMap::UpdateHeightMapRel/Abs`.
 pub(crate) fn enter_height_map_rel() {
     HEIGHT_MAP_REL_ENTRIES.fetch_add(1, Ordering::Relaxed);
     IN_HEIGHT_MAP_REL.store(true, Ordering::Release);
 }
 
-/// Capture the exact live `[hm+0x38]` `IDirect3DSurface9*` bound while `UpdateHeightMapRel/Abs` runs.
-pub(crate) fn on_set_render_target(device: usize, index: u32, target: usize) {
-    if index == 0 && device != 0 && target != 0 && IN_HEIGHT_MAP_REL.load(Ordering::Acquire) {
-        *LAST_HEIGHT_SURFACE.lock() = Some((device, target));
-    }
-}
+/// No-op render-target observer retained for `device_proxy` observer parity.
+///
+/// Terrain height edits now flow through native `mpEcoMap` + `mpEcoTexture` + `GenerateControlMap`,
+/// so no per-frame `RT0` replay is required.
+pub(crate) fn on_set_render_target(_device: usize, _index: u32, _target: usize) {}
 
-/// Synchronously replay any Store A height edit onto the live `[hm+0x38]` surface right after
-/// `UpdateHeightMapRel/Abs` finishes, before the terrain mesh vertex shader samples it.
+/// Upload any queued `mpEcoTexture` dirty rectangle on the D3D9 render thread (`Present`).
 #[cfg(all(windows, target_arch = "x86", not(test)))]
-pub(crate) fn exit_height_map_rel() {
-    IN_HEIGHT_MAP_REL.store(false, Ordering::Release);
-    let version = HEIGHT_EDIT_VERSION.load(Ordering::Acquire);
-    if version == 0 {
-        return;
-    }
-    let Some((device, surface)) = *LAST_HEIGHT_SURFACE.lock() else {
+fn flush_pending_eco_texture_upload() {
+    let Some(req) = PENDING_ECO_UPLOAD.lock().take() else {
+        if advance_terrain_restamp_window() {
+            let _ = live_x86::mark_control_map_dirty();
+        }
         return;
     };
-    let prev_ver = LAST_UPLOADED_VERSION.load(Ordering::Acquire);
-    let needs_staging = version != prev_ver;
-    let side = 256u32;
-    let mut cache = HEIGHT_F32_CACHE.lock();
-    if needs_staging || cache.0 != side || cache.2.len() != (side * side) as usize {
-        let Some(data) = live_x86::snapshot_normalized_height_f32(side) else {
-            return;
-        };
-        *cache = (side, version, data);
+    let Some(eco) = live_x86::resolve_ground_eco_surface() else {
+        if !LOGGED_ECO_UPLOAD_MISSING.swap(true, Ordering::AcqRel) {
+            crate::win32_loader::emit_log(
+                simoder_core::LogLevel::Warning,
+                simoder_core::LogSourceType::Loader,
+                "simoder.terrain",
+                "Eco-texture upload skipped: live ground cTerrainSurface eco map/texture unavailable",
+            );
+        }
+        if advance_terrain_restamp_window() {
+            let _ = live_x86::mark_control_map_dirty();
+        }
+        return;
+    };
+    if eco.terrain_gfx != req.terrain_gfx {
+        if advance_terrain_restamp_window() {
+            let _ = live_x86::mark_control_map_dirty();
+        }
+        return;
     }
-    let hr = crate::device_proxy::native::upload_height_surface(
-        device,
-        surface,
-        &cache.2,
-        side,
-        side,
-        needs_staging,
+    let x0 = req.x0.min(eco.eco_width.saturating_sub(1));
+    let y0 = req.y0.min(eco.eco_height.saturating_sub(1));
+    let x1 = req.x1.clamp(x0.saturating_add(1), eco.eco_width);
+    let y1 = req.y1.clamp(y0.saturating_add(1), eco.eco_height);
+    let rect_w = x1 - x0;
+    let rect_h = y1 - y0;
+    let Some(full_l16) = live_x86::snapshot_eco_map_l16(&eco) else {
+        if advance_terrain_restamp_window() {
+            let _ = live_x86::mark_control_map_dirty();
+        }
+        return;
+    };
+    let outcome = crate::device_proxy::native::upload_l16_texture(
+        eco.d3d_tex,
+        eco.eco_width,
+        eco.eco_height,
+        x0,
+        y0,
+        rect_w,
+        rect_h,
+        &full_l16,
     );
-    drop(cache);
-    if hr >= 0 {
-        LAST_UPLOADED_VERSION.store(version, Ordering::Release);
+    if outcome.hr >= 0 {
+        ECO_UPLOAD_COUNT.fetch_add(1, Ordering::Relaxed);
+        LOGGED_ECO_UPLOAD_MISSING.store(false, Ordering::Release);
+        LOGGED_ECO_UPLOAD_ERR.store(false, Ordering::Release);
+        if !LOGGED_ECO_UPLOAD_OK.swap(true, Ordering::AcqRel) {
+            crate::win32_loader::emit_log(
+                simoder_core::LogLevel::Info,
+                simoder_core::LogSourceType::Loader,
+                "simoder.terrain",
+                &format!(
+                    "Terrain eco-texture upload active: tex=0x{:08x} side={} pool={} usage=0x{:x}",
+                    eco.d3d_tex, eco.eco_width, outcome.pool, outcome.usage
+                ),
+            );
+        }
+        arm_terrain_restamp_window();
+        let _ = live_x86::mark_control_map_dirty();
+    } else if !LOGGED_ECO_UPLOAD_ERR.swap(true, Ordering::AcqRel) {
+        crate::win32_loader::emit_log(
+            simoder_core::LogLevel::Warning,
+            simoder_core::LogSourceType::Loader,
+            "simoder.terrain",
+            &format!(
+                "Terrain eco-texture upload failed: hr=0x{:08x} stage={} pool={} usage=0x{:x} tex=0x{:08x}",
+                outcome.hr, outcome.stage, outcome.pool, outcome.usage, eco.d3d_tex
+            ),
+        );
     }
 }
 
-/// Host-test stub for [`exit_height_map_rel`].
-#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+/// Mark exit from `cTerrainHeightMap::UpdateHeightMapRel/Abs` without invoking D3D9 off-thread.
 pub(crate) fn exit_height_map_rel() {
     IN_HEIGHT_MAP_REL.store(false, Ordering::Release);
 }
@@ -140,39 +328,19 @@ pub(crate) fn on_create_texture(
     }
 }
 
-/// Clear pending upload flags across device resets.
-///
-/// Re-created `controlMap*` targets replace prior entries by tag in [`on_create_texture`];
-/// keeping the captured list avoids losing live handles on non-destructive reset callbacks.
+/// Clear queued eco-texture upload state and release cached staging resources across device resets.
 pub(crate) fn on_device_reset() {
-    HEIGHT_RT_UPLOAD_PENDING.store(false, Ordering::Release);
-    *LAST_HEIGHT_SURFACE.lock() = None;
-    LAST_UPLOADED_VERSION.store(0, Ordering::Release);
+    *PENDING_ECO_UPLOAD.lock() = None;
+    PENDING_TERRAIN_RESTAMP_FRAMES.store(0, Ordering::Release);
+    LOGGED_ECO_UPLOAD_OK.store(false, Ordering::Release);
+    LOGGED_ECO_UPLOAD_ERR.store(false, Ordering::Release);
+    LOGGED_ECO_UPLOAD_MISSING.store(false, Ordering::Release);
     #[cfg(all(windows, target_arch = "x86", not(test)))]
     crate::device_proxy::native::release_height_staging();
 }
 
-/// Bump the height edit version so the next in-frame `UpdateHeightMapRel` replays the Store A edit.
-pub(crate) fn request_height_rt_upload() {
-    HEIGHT_EDIT_VERSION.fetch_add(1, Ordering::AcqRel);
-    HEIGHT_RT_UPLOAD_PENDING.store(true, Ordering::Release);
-}
-
-/// Flush any pending height-RT upload on the D3D9 render thread (`Present`).
-///
-/// NOTE: `GetRenderTargetData`/`UpdateSurface` on live-bound `controlMapRT`/`RT2` at `Present`
-/// deadlocks or returns `D3DERR_INVALIDCALL` (`0x8876086C`); disabled until replaced by a safe
-/// non-blocking in-frame pass.
-#[cfg(all(windows, target_arch = "x86", not(test)))]
-pub(crate) fn flush_height_rt_upload(_device: usize) {
-    let _ = HEIGHT_RT_UPLOAD_PENDING.swap(false, Ordering::AcqRel);
-}
-
-/// Host-test stub for [`flush_height_rt_upload`].
-#[cfg(not(all(windows, target_arch = "x86", not(test))))]
-pub(crate) fn flush_height_rt_upload(_device: usize) {
-    HEIGHT_RT_UPLOAD_PENDING.store(false, Ordering::Release);
-}
+/// No-op retained for `chunk_renderer/runtime.rs`; eco-texture uploads run in [`on_present_before`].
+pub(crate) fn flush_height_rt_upload(_device: usize) {}
 
 /// Maximum cells accepted in one `api.terrain` rectangle read or write (`128 × 128`).
 pub const MAX_HEIGHT_RECT_CELLS: usize = 128 * 128;
@@ -195,7 +363,6 @@ pub(crate) struct TerrainInfo {
 /// Build a read-only JSON snapshot for the `terrain-probe` diagnostics observation.
 pub(crate) fn diagnostics_snapshot(observed_at_unix_ms: u64) -> serde_json::Value {
     let info = live_terrain_info();
-    let captured = *LAST_HEIGHT_SURFACE.lock();
     let targets: Vec<serde_json::Value> = CONTROL_MAP_TARGETS
         .lock()
         .iter()
@@ -224,10 +391,7 @@ pub(crate) fn diagnostics_snapshot(observed_at_unix_ms: u64) -> serde_json::Valu
         "seaLevel": info.and_then(|i| i.sea_level),
         "scbvh": scbvh,
         "heightRt": {
-            "capturedDeviceHex": captured.map(|(d, _)| format!("0x{d:08x}")),
-            "capturedSurfaceHex": captured.map(|(_, s)| format!("0x{s:08x}")),
-            "editVersion": HEIGHT_EDIT_VERSION.load(Ordering::Acquire),
-            "lastUploadedVersion": LAST_UPLOADED_VERSION.load(Ordering::Acquire),
+            "ecoUploadCount": ECO_UPLOAD_COUNT.load(Ordering::Relaxed),
             "relEntryCount": HEIGHT_MAP_REL_ENTRIES.load(Ordering::Relaxed),
             "controlMapTargets": targets,
         },
@@ -263,7 +427,30 @@ pub(crate) fn live_read_height_rect(
     Err("unsupported-target")
 }
 
-/// Write a row-major rectangle of world heights (meters) into Store A and mark control map dirty.
+/// Read a row-major rectangle of original F0 template heights (meters).
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_read_original_height_rect(
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+) -> Result<Vec<f32>, &'static str> {
+    live_x86::read_original_height_rect(x0, y0, w, h)
+}
+
+/// Host-test stub for [`live_read_original_height_rect`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_read_original_height_rect(
+    _x0: u32,
+    _y0: u32,
+    _w: u32,
+    _h: u32,
+) -> Result<Vec<f32>, &'static str> {
+    Err("unsupported-target")
+}
+
+/// Write a row-major rectangle of world heights (meters) into Store A, sync the matching
+/// `mpEcoMap` cells, queue `mpEcoTexture` upload, and mark the control map dirty.
 #[cfg(all(windows, target_arch = "x86", not(test)))]
 pub(crate) fn live_write_height_rect(
     x0: u32,
@@ -271,8 +458,9 @@ pub(crate) fn live_write_height_rect(
     w: u32,
     h: u32,
     heights: &[f32],
+    defer_collision: bool,
 ) -> Result<usize, &'static str> {
-    live_x86::write_height_rect(x0, y0, w, h, heights)
+    live_x86::write_height_rect(x0, y0, w, h, heights, defer_collision)
 }
 
 /// Host-test stub for [`live_write_height_rect`].
@@ -283,7 +471,32 @@ pub(crate) fn live_write_height_rect(
     _w: u32,
     _h: u32,
     _heights: &[f32],
+    _defer_collision: bool,
 ) -> Result<usize, &'static str> {
+    Err("unsupported-target")
+}
+
+/// Refresh Bullet `SCBvhHeightField` collision from the live Store A raster.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_flush_collision() -> Result<bool, &'static str> {
+    live_x86::flush_collision()
+}
+
+/// Host-test stub for [`live_flush_collision`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_flush_collision() -> Result<bool, &'static str> {
+    Err("unsupported-target")
+}
+
+/// Restore the full Store A physics raster from the region template's original F0 height map.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_reset_to_original() -> Result<usize, &'static str> {
+    live_x86::reset_to_original()
+}
+
+/// Host-test stub for [`live_reset_to_original`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_reset_to_original() -> Result<usize, &'static str> {
     Err("unsupported-target")
 }
 
@@ -551,9 +764,11 @@ impl Drop for RenderThreadGuard {
     }
 }
 
-/// Called on the render thread before present; executes a pending probe if any.
+/// Called on the render thread before present; uploads pending eco-map edits and executes any probe.
 pub(crate) fn on_present_before() {
     RENDERER_PRESENTED.store(true, Ordering::Release);
+    #[cfg(all(windows, target_arch = "x86", not(test)))]
+    flush_pending_eco_texture_upload();
     if !PROBE_PENDING.load(Ordering::Acquire) {
         return;
     }
@@ -666,5 +881,85 @@ mod tests {
         on_present_before();
         assert!(RENDERER_PRESENTED.load(Ordering::Acquire));
         assert!(!PROBE_PENDING.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn eco_rect_mapping_and_merge() {
+        assert_eq!(map_store_a_rect_to_eco(1024, 512, 0, 0, 1, 1), Some((0, 0, 1, 1)));
+        assert_eq!(
+            map_store_a_rect_to_eco(1024, 512, 10, 20, 40, 30),
+            Some((5, 10, 20, 15))
+        );
+        assert_eq!(
+            map_store_a_rect_to_eco(1024, 512, 1023, 1023, 1, 1),
+            Some((511, 511, 1, 1))
+        );
+        assert!(map_store_a_rect_to_eco(1024, 512, 1020, 0, 10, 10).is_none());
+
+        let mut a = EcoDirtyRect {
+            terrain_gfx: 0x1000,
+            x0: 10,
+            y0: 20,
+            x1: 30,
+            y1: 40,
+        };
+        a.merge(EcoDirtyRect {
+            terrain_gfx: 0x1000,
+            x0: 5,
+            y0: 25,
+            x1: 35,
+            y1: 50,
+        });
+        assert_eq!(a.x0, 5);
+        assert_eq!(a.y0, 20);
+        assert_eq!(a.x1, 35);
+        assert_eq!(a.y1, 50);
+
+        a.merge(EcoDirtyRect {
+            terrain_gfx: 0x2000,
+            x0: 1,
+            y0: 2,
+            x1: 3,
+            y1: 4,
+        });
+        assert_eq!(
+            a,
+            EcoDirtyRect {
+                terrain_gfx: 0x2000,
+                x0: 1,
+                y0: 2,
+                x1: 3,
+                y1: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn eco_cell_and_l16_conversion_endpoints() {
+        assert_eq!(store_a_word_to_eco_cell(0, 65_535), 0);
+        assert_eq!(store_a_word_to_eco_cell(65_535, 65_535), 65_535);
+        assert_eq!(store_a_word_to_eco_cell(32_768, 1000), 500);
+        assert_eq!(store_a_word_to_eco_cell(99_999, 65_535), 65_535);
+        assert_eq!(eco_cell_to_l16(-5, 65_535), 0);
+        assert_eq!(eco_cell_to_l16(0, 65_535), 0);
+        assert_eq!(eco_cell_to_l16(65_535, 65_535), 65_535);
+        assert_eq!(eco_cell_to_l16(500, 1000), 32_767);
+    }
+
+    #[test]
+    fn terrain_restamp_window_arms_counts_down_and_resets() {
+        PENDING_TERRAIN_RESTAMP_FRAMES.store(0, Ordering::Release);
+        assert!(!should_restamp_terrain_page());
+        assert!(!advance_terrain_restamp_window());
+
+        arm_terrain_restamp_window();
+        assert!(should_restamp_terrain_page());
+        assert!(advance_terrain_restamp_window()); // 3 -> 2
+        assert!(should_restamp_terrain_page());
+        assert!(advance_terrain_restamp_window()); // 2 -> 1
+        assert!(should_restamp_terrain_page());
+        assert!(!advance_terrain_restamp_window()); // 1 -> 0
+        assert!(!should_restamp_terrain_page());
+        assert!(!advance_terrain_restamp_window());
     }
 }

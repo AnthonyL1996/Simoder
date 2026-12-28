@@ -168,6 +168,20 @@ pub struct OverlayLayer {
 static OVERLAY_NON_EMPTY: AtomicBool = AtomicBool::new(false);
 static OVERLAY_REGISTRY: Mutex<BTreeMap<(String, String), OverlayLayer>> =
     parking_lot::const_mutex(BTreeMap::new());
+static DRAG_CURSOR_OVERRIDE: Mutex<Option<[f32; 3]>> = parking_lot::const_mutex(None);
+
+/// Override the cursor-anchored world position while a mouse drag is captured.
+///
+/// Pass `None` on button release to resume live `raycast_cursor_world()` queries.
+pub fn set_cursor_override(pos: Option<[f32; 3]>) {
+    *DRAG_CURSOR_OVERRIDE.lock() = pos;
+}
+
+/// Read the active drag cursor override, if any.
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+pub fn cursor_override() -> Option<[f32; 3]> {
+    *DRAG_CURSOR_OVERRIDE.lock()
+}
 
 fn clamp_finite(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
     if value.is_finite() {
@@ -580,7 +594,7 @@ pub fn render_in_tool_layer(viewers: usize, stats: usize) {
         .iter()
         .any(|l| matches!(l.anchor, OverlayAnchor::Cursor));
     let cursor_center = if needs_cursor {
-        super::live_x86::raycast_cursor_world()
+        cursor_override().or_else(super::live_x86::raycast_cursor_world)
     } else {
         None
     };

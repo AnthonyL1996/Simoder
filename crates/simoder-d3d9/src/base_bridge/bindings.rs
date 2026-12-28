@@ -1366,6 +1366,11 @@ fn install_i18n_bindings(
         super::world_overlay_bindings::build_host_world_overlay_table(lua)?,
     )
     .map_err(|e| e.to_string())?;
+    host.set(
+        "worldPointer",
+        super::world_pointer::build_host_world_pointer_table(lua)?,
+    )
+    .map_err(|e| e.to_string())?;
     host.set("i18n", i18n_tbl).map_err(|e| e.to_string())
 }
 
