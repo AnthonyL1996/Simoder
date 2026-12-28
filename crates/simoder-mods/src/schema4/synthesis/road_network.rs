@@ -104,6 +104,9 @@ pub use crate::schema4::transport::PORTAL_ATTACHABLE_ENTRIES;
 pub const CITY_BOX_HALF_METERS: f32 = 4096.0;
 /// Edge marker inset from the city box border (`80` m; verified Half-Coast/SuperFlat convention).
 pub const EDGE_MARKER_INSET_METERS: f32 = 80.0;
+/// Highway-junction outset from the city box border (`60` m; retail junctions mostly stand
+/// 20 to 140 m outside the border, between the border and the portal).
+pub const JUNCTION_OUTSET_METERS: f32 = 60.0;
 /// Region border band fraction (`0.96`; `RegionRoads` external band).
 pub const REGION_BORDER_BAND_FRACTION: f32 = 0.96;
 /// Maximum portal distance from a road segment accepted by the EGB graph (metres): `1.001` m.
@@ -996,6 +999,67 @@ impl RoadNetwork {
         {
             return None;
         }
+        let trail = self.portal_trail(origin, portal_region)?;
+        // Find where the trail crosses the closed city box [-half_x, half_x] x [-half_y, half_y].
+        let inside = |p: [f32; 2]| p[0].abs() <= half_x && p[1].abs() <= half_y;
+        let on_border = |p: [f32; 2]| p[0].abs() == half_x || p[1].abs() == half_y;
+        let (polyline, marker, outward_toward_end) = if inside(trail[0]) {
+            // Portal inside (or on) the box: walk to the first border exit, then step the inset back
+            // along the trail from that exit.
+            let mut polyline: Vec<[f32; 2]> = vec![trail[0]];
+            let mut found_exit = false;
+            for pair in trail.windows(2) {
+                let (current, next) = (pair[0], pair[1]);
+                if !inside(current) {
+                    return None;
+                }
+                if inside(next) {
+                    polyline.push(next);
+                    if on_border(next) {
+                        found_exit = true;
+                        break;
+                    }
+                    continue;
+                }
+                let exit = box_exit(current, next, city_half)?;
+                polyline.push(exit);
+                found_exit = true;
+                break;
+            }
+            if !found_exit {
+                return None;
+            }
+            let marker = back_off_polyline(&polyline, EDGE_MARKER_INSET_METERS)?;
+            (polyline, marker, true)
+        } else {
+            // Retail Confluence city-1027 has its hub/portal outside the city box and a spur that
+            // enters the box and ends inside. Find the first outside-to-inside border crossing and
+            // place the marker `EDGE_MARKER_INSET_METERS` inward from that entry along the trail.
+            let entry_index = trail
+                .windows(2)
+                .position(|pair| !inside(pair[0]) && inside(pair[1]))?;
+            let entry = box_entry(trail[entry_index], trail[entry_index + 1], city_half)?;
+            let mut polyline = vec![entry];
+            polyline.extend_from_slice(&trail[entry_index + 1..]);
+            let marker = advance_polyline(&polyline, EDGE_MARKER_INSET_METERS)?;
+            (polyline, marker, false)
+        };
+        let (outward, marker_edge) =
+            edge_marker_outward_direction(&polyline, marker, outward_toward_end)?;
+        let rotation = rotation_for_outward(outward);
+        let (edge_start, edge_end) = (polyline[marker_edge], polyline[marker_edge + 1]);
+        let z = self
+            .trail_edge_elevation(origin, edge_start, edge_end, marker)
+            .unwrap_or(self.elevation);
+        Some(EdgeMarkerLocal {
+            position: [marker[0], marker[1], z],
+            rotation,
+        })
+    }
+
+    /// Road trail from the portal to the nearest chain endpoint in city-local coordinates, as
+    /// described on [`Self::edge_marker`].
+    fn portal_trail(&self, origin: [f32; 2], portal_region: [f32; 2]) -> Option<Vec<[f32; 2]>> {
         let segments = self.city_segments(origin);
         let portal_local = [portal_region[0] - origin[0], portal_region[1] - origin[1]];
         let nearest = nearest_attachable(&segments, portal_local)?;
@@ -1062,61 +1126,75 @@ impl RoadNetwork {
                 best = Some((total, trail));
             }
         }
-        let (_, trail) = best?;
-        // Find where the trail crosses the closed city box [-half_x, half_x] x [-half_y, half_y].
+        best.map(|(_, trail)| trail)
+    }
+
+    /// Place the city's highway junction (`0xCDC29DB0`) on the entry road,
+    /// [`JUNCTION_OUTSET_METERS`] outside the city box border, facing into the city.
+    ///
+    /// The road is the trail [`Self::edge_marker`] follows. For a portal outside the box the
+    /// junction lies between the portal and the border; for a portal inside the box it lies beyond
+    /// the border crossing. When the road outside the box is too short, the junction moves to the
+    /// middle of that part, or onto the border when the road ends there.
+    ///
+    /// Returns `None` in the cases in which [`Self::edge_marker`] finds no border crossing.
+    pub fn highway_junction(
+        &self,
+        origin: [f32; 2],
+        portal_region: [f32; 2],
+        city_half: [f32; 2],
+    ) -> Option<EdgeMarkerLocal> {
+        let [half_x, half_y] = city_half;
+        let trail = self.portal_trail(origin, portal_region)?;
         let inside = |p: [f32; 2]| p[0].abs() <= half_x && p[1].abs() <= half_y;
         let on_border = |p: [f32; 2]| p[0].abs() == half_x || p[1].abs() == half_y;
-        let (polyline, marker, outward_toward_end) = if inside(trail[0]) {
-            // Portal inside (or on) the box: walk to the first border exit, then step the inset back
-            // along the trail from that exit.
-            let mut polyline: Vec<[f32; 2]> = vec![trail[0]];
-            let mut found_exit = false;
-            for pair in trail.windows(2) {
-                let (current, next) = (pair[0], pair[1]);
-                if !inside(current) {
-                    return None;
-                }
-                if inside(next) {
-                    polyline.push(next);
-                    if on_border(next) {
-                        found_exit = true;
-                        break;
-                    }
-                    continue;
-                }
-                let exit = box_exit(current, next, city_half)?;
-                polyline.push(exit);
-                found_exit = true;
-                break;
+        // Part of the trail outside the box, ordered from the border outward.
+        let mut outside: Vec<[f32; 2]> = Vec::new();
+        if inside(trail[0]) {
+            let index = trail
+                .windows(2)
+                .position(|pair| on_border(pair[1]) || !inside(pair[1]))?;
+            let (current, next) = (trail[index], trail[index + 1]);
+            if inside(next) {
+                // The road reaches the border at a vertex.
+                outside.extend_from_slice(&trail[index + 1..]);
+            } else {
+                outside.push(box_exit(current, next, city_half)?);
+                outside.extend_from_slice(&trail[index + 1..]);
             }
-            if !found_exit {
-                return None;
-            }
-            let marker = back_off_polyline(&polyline, EDGE_MARKER_INSET_METERS)?;
-            (polyline, marker, true)
         } else {
-            // Retail Confluence city-1027 has its hub/portal outside the city box and a spur that
-            // enters the box and ends inside. Find the first outside-to-inside border crossing and
-            // place the marker `EDGE_MARKER_INSET_METERS` inward from that entry along the trail.
-            let entry_index = trail
+            let index = trail
                 .windows(2)
                 .position(|pair| !inside(pair[0]) && inside(pair[1]))?;
-            let entry = box_entry(trail[entry_index], trail[entry_index + 1], city_half)?;
-            let mut polyline = vec![entry];
-            polyline.extend_from_slice(&trail[entry_index + 1..]);
-            let marker = advance_polyline(&polyline, EDGE_MARKER_INSET_METERS)?;
-            (polyline, marker, false)
+            outside.push(box_entry(trail[index], trail[index + 1], city_half)?);
+            outside.extend(trail[..=index].iter().rev());
+        }
+        let available: f32 = outside.windows(2).map(|pair| distance(pair[0], pair[1])).sum();
+        let (position, inward, edge) = if available > 1e-3 {
+            let position = advance_polyline(&outside, JUNCTION_OUTSET_METERS.min(available / 2.0))?;
+            let (inward, edge) = edge_marker_outward_direction(&outside, position, false)?;
+            (position, inward, [outside[edge], outside[edge + 1]])
+        } else {
+            // Nothing beyond the border: use the last road piece that leads to it.
+            let border = outside[0];
+            let before = trail
+                .iter()
+                .rev()
+                .copied()
+                .find(|&point| distance(point, border) > 1e-3)?;
+            let length = distance(before, border);
+            let inward = [
+                (before[0] - border[0]) / length,
+                (before[1] - border[1]) / length,
+            ];
+            (border, inward, [before, border])
         };
-        let (outward, marker_edge) =
-            edge_marker_outward_direction(&polyline, marker, outward_toward_end)?;
-        let rotation = rotation_for_outward(outward);
-        let (edge_start, edge_end) = (polyline[marker_edge], polyline[marker_edge + 1]);
         let z = self
-            .trail_edge_elevation(origin, edge_start, edge_end, marker)
+            .trail_edge_elevation(origin, edge[0], edge[1], position)
             .unwrap_or(self.elevation);
         Some(EdgeMarkerLocal {
-            position: [marker[0], marker[1], z],
-            rotation,
+            position: [position[0], position[1], z],
+            rotation: rotation_for_outward(inward),
         })
     }
 

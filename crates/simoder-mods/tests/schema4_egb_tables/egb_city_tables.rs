@@ -34,6 +34,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &markers,
+        highway_junction: None,
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -84,7 +85,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
     assert_eq!(minimal.units[6].site_uid(), Some(WORK_BASE));
     assert_eq!(minimal.units[6].uid, 203);
     assert_eq!(minimal.units[6].connections, vec![5]);
-    // Hub: partner is the cyclic next city in the component (city 1); portal far from (2048,0).
+    // Hub: partner is the CD neighbour (city 1); portal far from (2048,0).
     let hub = &minimal.units[11];
     assert_eq!(hub.position, [2048.0, 0.0, SCHEMATIC_UNIT_Z]);
     assert_eq!(hub.site_uid(), Some(CITY_BASE + 1));
@@ -138,6 +139,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -164,6 +166,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[marker_a],
+        highway_junction: None,
         options: UnitOptions::full(),
     })
     .unwrap();
@@ -172,7 +175,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
     assert_eq!(full.next_uid(), 217);
     assert_eq!(
         full.units[16].id, 0x4109_A3CE,
-        "3-city fallback: first non-partner target gets CE"
+        "indices 0 and 2: XOR 2"
     );
     assert_eq!(full.units[16].position, [1638.4, 0.0, SCHEMATIC_UNIT_Z]);
     assert_eq!(full.units[16].site_uid(), Some(CITY_BASE + 2));
@@ -192,7 +195,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
     assert_eq!(full.units[19].id, 0x22DD_0345);
     assert_eq!(full.units[19].position, marker_a.position);
     assert_eq!(full.units[19].uid, 216);
-    // City 1 (middle): partner is the cyclic next city (city 2); CityBoxes are relative to city 1.
+    // City 1 (middle): partner is the CD neighbour (city 0); CityBoxes are relative to city 1.
     let middle = city_unit_table(&CityUnitInputs {
         city_index: 1,
         cities: &cities,
@@ -204,6 +207,7 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -219,10 +223,10 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
     );
     assert_eq!(
         middle.units[11].site_uid(),
-        Some(CITY_BASE + 2),
-        "city 1 partner is city 2"
+        Some(CITY_BASE),
+        "city 1 partner is city 0"
     );
-    // City 2 (last): partner wraps to city 0.
+    // City 2 (last): no CD neighbour, so the hub is the CE link to city 0.
     let last = city_unit_table(&CityUnitInputs {
         city_index: 2,
         cities: &cities,
@@ -234,14 +238,16 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
         options: UnitOptions::minimal(),
     })
     .unwrap();
     assert_eq!(
         last.units[11].site_uid(),
         Some(CITY_BASE),
-        "city 2 partner wraps to city 0"
+        "city 2 partner is city 0"
     );
+    assert_eq!(last.units[11].id, 0x4109_A3CE);
 }
 
 #[test]
@@ -264,6 +270,7 @@ fn city_unit_table_rejects_invalid_inputs() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
         options: UnitOptions::minimal(),
     };
     assert!(matches!(
@@ -334,6 +341,7 @@ fn city_unit_table_rejects_invalid_inputs() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
         options: UnitOptions::minimal(),
     };
     assert!(matches!(
@@ -381,6 +389,7 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
         options,
     };
     // Isolated T2 (index 1): hub binds its own uid, and full() adds no trade links.
@@ -395,7 +404,7 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
         "no links for an isolated city"
     );
     assert_eq!(isolated_full.units[12].site_uid(), Some(CITY_BASE + 1));
-    // Connected T1 (index 0): partner is the cyclic next city of component {0, 2, 3, 4, 5} = T3
+    // Connected T1 (index 0): its CD neighbour T2 is detached, so the partner is the first connected city, T3
     // (index 2), never the detached T2 (index 1). Full adds links to T3? no: to B1, B2, B3 only;
     // no link target is the isolated T2.
     let connected_min = city_unit_table(&inputs(0, UnitOptions::minimal())).unwrap();
@@ -416,7 +425,7 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
         vec![CITY_BASE + 3, CITY_BASE + 4, CITY_BASE + 5],
         "links go to the connected non-partner cities only"
     );
-    assert_eq!(link_ids, vec![0x4109_A3CE, 0x4109_A3CF, 0x4109_A3C8]);
+    assert_eq!(link_ids, vec![0x4109_A3CF, 0x4109_A3C8, 0x4109_A3C9]);
 }
 
 #[test]

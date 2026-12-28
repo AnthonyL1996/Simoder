@@ -333,8 +333,8 @@ pub use synthesis::{
     PORTAL_VERTEX_EPSILON_METERS, RAIL_PORTAL_ID, REGION_AUX_NORTH_ID, REGION_AUX_SOUTH_ID,
     REGION_BORDER_BAND_FRACTION, REGION_PLOT_BASE_HALF_METERS, REGION_UNIT_MAP_HALF, REMOTE_AIR_Z,
     REMOTE_BOAT_Z, ROAD_PORTAL_ID, RegionCityPlacement, RegionUnitInputs, SCHEMATIC_UNIT_Z,
-    SITE_UID_BIN_KEY, TELEMETRY_ID, TRADE_LINK_FALLBACK_IDS, TRADE_LINK_PARTNER_ID,
-    TRADE_LINK_TEMPLATE_ID, TRADING_CITY_CONNECTION_ID, TRADING_CONFLICT_RADIUS,
+    SITE_UID_BIN_KEY, TELEMETRY_ID, TRADE_LINK_TEMPLATE_ID, TRADING_CITY_CONNECTION_ID,
+    TRADING_CONFLICT_RADIUS,
     TRADING_LOCAL_DONOR, TRADING_LOCAL_OFFSET, UNIT_FLAG_POSITION, UNIT_FLAG_RESERVED8,
     UNIT_FLAG_ROTATION, UNIT_FLAG_SCALE, UNIT_TABLE_VERSION, template,
 };
@@ -437,14 +437,14 @@ pub use synthesis::{
 };
 pub use synthesis::{
     ConnectivityExpectation, ConnectivitySummary, EdgeMarkerLocal, EdgeMarkerSpec, EgbError,
-    INVALID_SLOT, PATH_SET_VERSION, PathSet, PathSetError, PathSetPath, PathSetPointMeta,
+    INVALID_SLOT, JUNCTION_OUTSET_METERS, PATH_SET_VERSION, PathSet, PathSetError, PathSetPath, PathSetPointMeta,
     PathSetRoute, PathSetSegment, PathSetTangentMode, RailSpec, RegionalEgbInput,
     RegionalEgbOutput, RegionalPortal, RoadNetwork, RoadNetworkError, RoadSegment2, RoadSpec,
     StateEgbTail, UnitError, UnitGraphInput, UnitOptions, UnitPlanError, UnitRecord, UnitTable,
     WaterwaySpec, build_regional_egb, build_regional_egb_skipping_city_tails,
     build_shared_plot_region_units, city_box_records, city_unit_table, decode_pathset,
     decode_pathset_prefix, donor_city_units, encode_pathset, map_xy, portal_rotation_for_segments,
-    region_unit_table, trade_link_unit_id, trade_partner_index,
+    region_unit_table, trade_link_unit_id, trade_pair_family, trade_partner_index,
 };
 pub use synthesis::{
     DepositBinTiers, HAS_COAL_BIN_ID, HAS_OIL_BIN_ID, HAS_ORE_BIN_ID, HAS_WATER_BIN_ID,

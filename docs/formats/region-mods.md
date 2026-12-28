@@ -834,8 +834,8 @@ Families:
   ratings, `0xEAFB3FE5 = 0`, 17 fixed values; two plot auxiliaries per city, `0x752D7FDD` at
   `[x, y - 4000, anchor_z + 800]` and `0x133D5E11` at `[x, y + 4000, anchor_z + 800]`, flags 14,
   ctrl `[0,0,0xFFFFFFFF,3]`, connected to their anchor; one `0x0EAA3965` Great Works site + two
-  `0xDA9FC2BA` support units per slot; optional Tier R2 `0x98222E3C` pair markers when
-  `UnitOptions::full()`), connected by slot; `next_uid = max(uid) + 1`; on
+  `0xDA9FC2BA` support units per slot; two Tier R2 `0x98222E38..3F` pair markers
+  per road-connected city pair, see [Trade links](#trade-links-between-cities)), connected by slot; `next_uid = max(uid) + 1`; on
   the mount path the non-site internal uids come from the region slot's reserved block, see
   [Allocation](#allocation-slots-environments-uids-box-slots)).
   `anchor_z` is the centre word (`[side/2, side/2]`) of the city's derived F0 field converted with
@@ -850,7 +850,8 @@ Families:
   present, other layers stock defaults. Without roads the city tail is the
   scaled donor fallback (unit table, highway path set); with roads it is the whole authored network
   translated by `-city origin` (EcoPathSet v6) plus the city unit table (city boxes, Great Works
-  proxies/links, trading hub, road portal, local portals, edge markers; `next_uid = max(uid) + 1`;
+  proxies/links, trading hub, road portal, local portals, trade links, edge markers, highway
+  junction; `next_uid = max(uid) + 1`;
   non-site internal uids from the slot's reserved city sub-block on the mount path). The
   city-state `DATA_VIEW` unit (`0x9085E5AC`) is region-spaced at the own city's centre
   (`[x, y]`, R6c/v13) instead of the donor city-local offset, matching retail/EP1 states and
@@ -1239,9 +1240,8 @@ junctions as today, see *Path-set encoding* below; site-0 in region coordinates;
 city state carries the whole network shifted by `-city origin`), `RegionRoads` portals as
 `RoadPortal` units, city-state edge markers, and regional/city units
 (Regional Tier R1 plot anchors + plot auxiliaries + Great Works site/support units, plus core city
-units; `plan_region`/mount select `UnitOptions::minimal()`, while
-Tier R2 pair markers and Tier C2 other-city trade links are only emitted with `UnitOptions::full()`,
-a library/offline-verifier option today). Great Works centres attach to the road component when
+units; `plan_region`/mount select `UnitOptions::full()`, which adds the
+Tier R2 pair markers and Tier C2 other-city trade links; `UnitOptions::minimal()` leaves them out). Great Works centres attach to the road component when
 within 512 m; every declared slot gets a regional `0x0EAA3965` site unit and two `0xDA9FC2BA`
 support units (unattached slots get no marker links), and every city unit table carries a
 `0x32324E80` proxy for every slot plus a `0x8C214A11` link only for slots attached to that city's
@@ -1629,10 +1629,19 @@ rows; E covers 5 cities).
   plot anchors with 22 retail bins and two plot auxiliaries per city; Tier R1), and each synthesized
   city state carries the whole network translated by
   `-city origin` plus the city unit table (city boxes, Great Works proxies/links, trading hub, road
-  portal, local portals, edge markers). Mods without roads keep the donor corridor bytes. Every
+  portal, local portals, trade links, edge markers, highway junction). Mods without roads keep the donor corridor bytes. Every
   city state is synthesized; nothing authored is bypassed or passed through (any `*.egb` in the mod
-  is rejected with `disallowed-egb`). `plan_region`/mount select `UnitOptions::minimal()`;
-  Tier R2 pair markers and Tier C2 trade links are library/offline-verifier options (`full()`).
+  is rejected with `disallowed-egb`). `plan_region`/mount select `UnitOptions::full()`
+  (Tier R2 pair markers and Tier C2 trade links included).
+- <a id="trade-links-between-cities"></a>**Trade links between cities:** a pair of cities is keyed
+  by the XOR of their binding indices, `family = (xor + 4) % 8`. Both cities link to each other with
+  `0x4109A3C8 + family` (XOR 1..7 = `CD`, `CE`, `CF`, `C8`, `C9`, `CA`, `CB`), and the region state
+  holds two `0x98222E38 + (family ^ 1)` pair markers, one per direction, each connected to its own
+  city anchor and to the other marker. A pair with an XOR of 8 or more gets no link. Retail regions
+  of up to seven cities follow this table; larger retail regions do not always.
+- **Highway junction:** every city state with an authored road gets one `0xCDC29DB0` unit on its
+  entry road, 60 m outside the city border (nearer or on the border when the road ends sooner). The
+  zone tools stay locked in a city without one. Regions without `routes.toml` get none.
 - **Rail and waterways are additive only:** they require at least one `[[roads]]` entry and `[map]`;
   a rail/water-only transport network is rejected (`invalid-road-network`). They contribute paths
   only — no rail/boat/air portal units, no road connectivity, no trade rows, and their border-band
@@ -1891,8 +1900,8 @@ a SimCity installation).
   borders remains native; R6c's per-city anchor `z` (MetaData `map.cities[].z`) and
   region-spaced `DATA_VIEW` are separate parity changes. Synthesized road cities
   emit CityBox ×N; an authored `city.egb` is rejected by the validator (`disallowed-egb`), so
-  no mod-supplied state can carry its own CityBox units. `plan_region`/mount still emit
-  `UnitOptions::minimal()` (no C2/R2); selecting `full()` is a separate change with live proof.
+  no mod-supplied state can carry its own CityBox units. `plan_region`/mount emit
+  `UnitOptions::full()` (C2/R2 included).
   The `0x29BFE583` bin of every CityBox and Great Work proxy must be a region-view box id below
   `1_000_000`; default allocation now starts at `REGION_VIEW_BOX_UID_BASE = 1026`, so fresh
   regions key their city/GW items, names, buttons and claim ratings in the region view (live:
@@ -1906,8 +1915,8 @@ a SimCity installation).
   `routes.toml` have no regional EGB and keep the donor fallback city tail (one donor CityBox per
   city state), so multi-city region-view items require authored roads (Poznan ships `routes.toml`);
   that road-less fallback remains a residual.
-- Tier R2 pair markers and Tier C2 other-city trade links are not selected by `plan_region`/mount
-  (`UnitOptions::minimal()`); `UnitOptions::full()` is a library/offline-verifier option.
+- City pairs whose binding indices have an XOR of 8 or more (regions of nine or more cities) get no
+  trade link or pair marker: there are only seven link ids.
 - Locale fallback completeness (missing locale keys are not an error); the locale table only merges
   what is authored.
 - Save compatibility/migration (ADR-0005); hybrid live hot-reload of region-declaring mods is

@@ -7,9 +7,13 @@
 //! freshly synthesized Schema 4 baseline:
 //!
 //! - **Safe additive changes**: missing trade-link units (`0x4109A3C8..CF`), missing `CityBox`
-//!   (`0xEAD38A03`), Great-Works proxies/links (`0x32324E80`, `0x8C214A11`), and remote boat/air
-//!   proxies (`0xB9426ECA`, `0xC069767C`) are appended via [`append_unit_records`] without touching
+//!   (`0xEAD38A03`), Great-Works proxies/links (`0x32324E80`, `0x8C214A11`), remote boat/air
+//!   proxies (`0xB9426ECA`, `0xC069767C`), the highway junction (`0xCDC29DB0`) and region pair
+//!   markers (`0x98222E38..3F`) are appended via [`append_unit_records`] without touching
 //!   player roads, zones, buildings, or `EcoPathSet` bytes.
+//! - **Older trade links**: when a missing link would repeat the id or the target of a link the
+//!   saved city already has, that city keeps its links and gets no new ones, and the region gets no
+//!   new pair markers. One city must not hold two links of one type or two links to one city.
 //! - **Deposit masks**: coal/ore/oil/water maps ([`DEPOSIT_MAP_IDS`]) are tracked as opt-in
 //!   changes whose default is `true` for fresh/unplayed cities and `false` for played cities.
 //! - **Blocking changes**: dimension changes (for example `4 km -> 8 km`) or missing/unreadable
@@ -37,9 +41,9 @@ use simoder_formats::region_city_state::{
 use simoder_formats::{FormatError, reject_reparse_or_symlink, write_atomic};
 use thiserror::Error;
 
-/// Current Schema 4 synthesis revision emitted by this build (`3` = keyed remote proxies +
-/// symmetric trade-link IDs).
-pub const REGION_UPGRADE_SYNTHESIS_VERSION: u32 = 3;
+/// Current Schema 4 synthesis revision emitted by this build (`4` = XOR trade-link
+/// ids, pair markers for every connected pair, highway junction).
+pub const REGION_UPGRADE_SYNTHESIS_VERSION: u32 = 4;
 
 /// Contract string stored in the region upgrade sidecar ledger.
 pub const REGION_UPGRADE_SCHEMA_CONTRACT: &str = "schema4.v1";
@@ -51,7 +55,7 @@ pub const REGION_UPGRADE_BACKUP_DIR: &str = ".simoder-backups";
 const SITE_UID_BIN_KEY: u32 = 0x29BF_E583;
 
 /// Unit property IDs that are safe to append additively into an existing city or region state.
-const ADDITIVE_UNIT_IDS: [u32; 13] = [
+const ADDITIVE_UNIT_IDS: [u32; 20] = [
     0x4109_A3C8, // trade link
     0x4109_A3C9, // trade link
     0x4109_A3CA, // trade link
@@ -64,8 +68,18 @@ const ADDITIVE_UNIT_IDS: [u32; 13] = [
     0x8C21_4A11, // Great-Works link
     0xB942_6ECA, // Boat portal proxy
     0xC069_767C, // Air portal proxy
-    0x9822_2E3C, // Region Tier R2 pair marker (site_uid = 0)
+    0xCDC2_9DB0, // Highway junction
+    0x9822_2E38, // Region Tier R2 pair marker (site_uid = 0)
+    0x9822_2E39, // Region Tier R2 pair marker
+    0x9822_2E3A, // Region Tier R2 pair marker
+    0x9822_2E3B, // Region Tier R2 pair marker
+    0x9822_2E3C, // Region Tier R2 pair marker
+    0x9822_2E3E, // Region Tier R2 pair marker
+    0x9822_2E3F, // Region Tier R2 pair marker
 ];
+
+/// Highway-junction unit id; a saved city that already has one never gets a second.
+const HIGHWAY_JUNCTION_ID: u32 = 0xCDC2_9DB0;
 
 /// Classification of one planned change in a region upgrade dry-run preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,7 +254,12 @@ pub fn plan_region_upgrade(
     let mut blocking_changes = Vec::new();
     let mut cities = Vec::new();
 
-    for (&site_uid, (city_name, baseline_bytes)) in baseline_city_states {
+    // The region state (site 0) comes last: its pair markers depend on the links of every city.
+    let mut older_links = false;
+    let (region_state, city_states): (Vec<_>, Vec<_>) = baseline_city_states
+        .iter()
+        .partition(|&(&site_uid, _)| site_uid == 0);
+    for (&site_uid, (city_name, baseline_bytes)) in city_states.into_iter().chain(region_state) {
         let base_layout = city_state_layout(baseline_bytes)?;
         let base_eco_side = base_layout.first_map_side.unwrap_or(0);
         let city_dir = region_save_dir.join(site_uid.to_string());
@@ -303,11 +322,17 @@ pub fn plan_region_upgrade(
         } else {
             is_city_fresh(&saved_bytes, baseline_bytes)
         };
-        let missing_units = if blocking_reasons.is_empty() {
+        let mut missing_units = if blocking_reasons.is_empty() {
             find_missing_additive_units(&saved_bytes, baseline_bytes)?.0
         } else {
             Vec::new()
         };
+        older_links |= repeats_saved_trade_unit(&saved_bytes, &missing_units)?;
+        if older_links && site_uid == 0 {
+            missing_units.retain(|(id, _)| !is_pair_marker(*id));
+        } else if repeats_saved_trade_unit(&saved_bytes, &missing_units)? {
+            missing_units.retain(|(id, _)| !is_trade_link(*id));
+        }
         let missing_unit_ids: Vec<u32> = missing_units.iter().map(|(id, _)| *id).collect();
         if !missing_unit_ids.is_empty() {
             is_stale = true;
@@ -357,6 +382,8 @@ pub fn plan_region_upgrade(
             blocking_reasons,
         });
     }
+
+    cities.sort_by_key(|city| city.site_uid);
 
     Ok(RegionUpgradePlan {
         mod_id: mod_id.to_owned(),
@@ -415,7 +442,10 @@ pub fn apply_region_upgrade(
         let apply_deposits = options
             .apply_deposit_masks
             .unwrap_or(city.default_apply_deposits);
-        let (missing_units, slot_remap) = find_missing_additive_units(&saved_bytes, baseline_bytes)?;
+        let (mut missing_units, slot_remap) =
+            find_missing_additive_units(&saved_bytes, baseline_bytes)?;
+        // The plan may hold units back (older trade links), so apply only what it lists.
+        missing_units.retain(|(id, _)| city.missing_unit_ids.contains(id));
         let mut working = saved_bytes;
         let mut modified = false;
 
@@ -614,11 +644,46 @@ fn find_missing_additive_units(
             slot_remap.insert(u.slot, saved_slot);
             continue;
         }
+        if u.id == HIGHWAY_JUNCTION_ID && saved_units.iter().any(|s| s.id == u.id) {
+            continue;
+        }
         if ADDITIVE_UNIT_IDS.contains(&u.id) {
             missing.push((u.id, u.raw));
         }
     }
     Ok((missing, slot_remap))
+}
+
+/// Whether `id` is a city-side trade link (`0x4109A3C8..CF`).
+fn is_trade_link(id: u32) -> bool {
+    (0x4109_A3C8..=0x4109_A3CF).contains(&id)
+}
+
+/// Whether `id` is a region pair marker (`0x98222E38..3F`).
+fn is_pair_marker(id: u32) -> bool {
+    (0x9822_2E38..=0x9822_2E3F).contains(&id)
+}
+
+/// Whether a missing trade unit would double one that `saved` already has: a link with the same id
+/// or the same target city, or a pair marker at the same place.
+fn repeats_saved_trade_unit(
+    saved: &[u8],
+    missing: &[(u32, Vec<u8>)],
+) -> Result<bool, CityStateError> {
+    let saved_units = extract_raw_unit_records(saved)?;
+    Ok(missing.iter().any(|(id, raw)| {
+        saved_units.iter().any(|unit| {
+            if is_trade_link(*id) {
+                is_trade_link(unit.id)
+                    && (unit.id == *id
+                        || extract_site_uid_bin(&unit.raw) == extract_site_uid_bin(raw))
+            } else {
+                is_pair_marker(*id)
+                    && is_pair_marker(unit.id)
+                    && extract_quantized_map_xy(&unit.raw) == extract_quantized_map_xy(raw)
+            }
+        })
+    }))
 }
 
 /// Parse the `0x29BFE583` site-UID bin value directly from one raw serialized unit record.

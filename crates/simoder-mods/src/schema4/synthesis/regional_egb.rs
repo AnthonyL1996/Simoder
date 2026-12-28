@@ -259,6 +259,13 @@ pub enum EgbError {
         /// City index.
         city: usize,
     },
+    /// The city's portal road has no point on or outside the city box border for the highway
+    /// junction.
+    #[error("city {city} has no highway-junction placement on its portal road")]
+    MissingHighwayJunction {
+        /// City index.
+        city: usize,
+    },
     /// A city box half extent is not finite/positive, or a synthesized city's box is too small
     /// for the marker inset.
     #[error(
@@ -576,6 +583,9 @@ fn build_regional_egb_inner(
             .edge_marker(origin, portal_region, city.box_half_meters)
             .ok_or(EgbError::MissingEdgeMarker { city: city_index })?;
         let edge_markers = [marker];
+        let highway_junction = network
+            .highway_junction(origin, portal_region, city.box_half_meters)
+            .ok_or(EgbError::MissingHighwayJunction { city: city_index })?;
         let rail_portal = network.rail_portal_placement(origin, city.box_half_meters);
         let interchange_markers = network.interchange_marker_placements(origin, city.box_half_meters);
         let mut units = city_unit_table(&CityUnitInputs {
@@ -589,6 +599,7 @@ fn build_regional_egb_inner(
             rail_portal,
             interchange_markers: &interchange_markers,
             edge_markers: &edge_markers,
+            highway_junction: Some(highway_junction),
             options: input.options,
         })?;
         if let Some((_, city_base)) = internal_bases {

@@ -483,6 +483,31 @@ pub(super) fn anchor_bins(ratings: ClaimRatings, eafb3fe5: i32) -> Vec<(u32, i32
     bins
 }
 
+/// Bins of the city-state highway junction (`0xCDC29DB0`): the 11 retail keys, all zero.
+pub(super) fn highway_junction_bins() -> Vec<(u32, i32)> {
+    [
+        0xBE83_17B6,
+        0xCC12_C743,
+        0x92FD_3B3C,
+        0x29C7_4A6A,
+        0x4E33_1C8D,
+        0xB6D1_E5D6,
+        0x11C0_F620,
+        0xC6AA_B64E,
+        0x7B56_37C5,
+        0xB261_1A1E,
+        0x362C_3FA5,
+    ]
+    .map(|key| (key, 0))
+    .to_vec()
+}
+
+/// Rotation of a region pair marker whose third row points along the unit direction `[ux, uy]`
+/// from its own city to the partner (determinant `+1`).
+pub(super) fn pair_marker_rotation([ux, uy]: [f32; 2]) -> [f32; 9] {
+    [-uy, ux, 0.0, 0.0, 0.0, 1.0, ux, uy, 0.0]
+}
+
 /// Validate the descriptor and return the ordered-pair lookup.
 fn validate_descriptor(
     descriptor: &SharedPlotDescriptor,

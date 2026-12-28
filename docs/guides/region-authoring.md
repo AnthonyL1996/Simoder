@@ -837,7 +837,8 @@ regionGroup = "greatWorkConnected"   # "greatWorkConnected" | "all" | "none"
   EcoPathSet tails and
   regional/city units (Great Works site/support units for every slot, plot anchors + two plot
   auxiliaries per city, city boxes,
-  proxies/links, portals, edge markers; `plan_region`/mount select `UnitOptions::minimal()`).
+  proxies/links, portals, trade links, edge markers, one highway junction per city;
+  `plan_region`/mount select `UnitOptions::full()`).
   Mods without roads keep the donor corridor bytes. Every synthesized city state carries one
   CityBox per region city (allocated uid in the `0x29BFE583` bin) so the region view lists every
   city; an authored `city.egb` is not a mod input (any `*.egb` is rejected with `disallowed-egb`).

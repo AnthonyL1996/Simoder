@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Fixture B region and city unit tables: one six-city component
-//! three attached Great Works, cluster markers, cyclic trade partners and Tier C2 links.
+//! three attached Great Works, cluster markers, pair markers for all 15 city pairs and Tier C2 links.
 
 mod common;
 
@@ -135,10 +135,34 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             vec![5],
         ]
     );
-    // One six-city component emits no pair markers: full region table equals minimal.
+    // One six-city component: all 15 pairs get two pair markers after the minimal units.
     let full = build_regional_egb(&fixture_b(UnitOptions::full())).unwrap();
-    assert_eq!(full.region.unit_table, minimal.region.unit_table);
-    assert_eq!(full.region.next_uid, 0x534D_001B);
+    let full_table = UnitTable::parse(&full.region.unit_table).unwrap();
+    assert_eq!(full_table.units.len(), 27 + 30);
+    assert_eq!(full.region.next_uid, 0x534D_001B + 30);
+    let mut slot = 27u32;
+    let mut own_markers = vec![Vec::new(); 6];
+    for first in 0..6usize {
+        for second in first + 1..6 {
+            for (offset, (from, to)) in [(first, second), (second, first)].into_iter().enumerate() {
+                let marker = &full_table.units[slot as usize];
+                let family = (((first ^ second) + 4) % 8) as u32;
+                assert_eq!(marker.id, 0x9822_2E38 + (family ^ 1), "{from} -> {to}");
+                let twin = if offset == 0 { slot + 1 } else { slot - 1 };
+                assert_eq!(marker.connections, vec![from as u32, twin]);
+                own_markers[from].push(slot);
+                slot += 1;
+            }
+        }
+    }
+    for (city, own) in own_markers.iter_mut().enumerate() {
+        own.sort_unstable();
+        let connections = &full_table.units[city].connections;
+        assert_eq!(connections[..11], conns[city][..]);
+        let mut listed = connections[11..].to_vec();
+        listed.sort_unstable();
+        assert_eq!(&listed, own, "city {city} lists its own markers only");
+    }
     let attached_b: [&[usize]; 6] = [&[0, 1, 2]; 6];
     for city_index in 0..6 {
         let table = UnitTable::parse(
@@ -156,16 +180,17 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             attached_b[city_index],
             PORTAL_ROTATION_B[city_index],
             MARKER_LOCAL_B[city_index],
-            PARTNERS_B[city_index],
+            PARTNERS[city_index],
             None,
-            0x534D_0018,
+            0.0, // the ring road runs along the border
+            0x534D_0019,
         );
     }
     assert!(
         minimal
             .cities
             .iter()
-            .all(|city| city.as_ref().expect("tail").unit_count == 24)
+            .all(|city| city.as_ref().expect("tail").unit_count == 25)
     );
     for city_index in 0..6 {
         let table = UnitTable::parse(
@@ -183,15 +208,16 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             attached_b[city_index],
             PORTAL_ROTATION_B[city_index],
             MARKER_LOCAL_B[city_index],
-            PARTNERS_B[city_index],
-            Some(&LINK_IDS_B[city_index]),
-            0x534D_0024,
+            PARTNERS[city_index],
+            Some(&LINK_IDS[city_index]),
+            0.0,
+            0x534D_0025,
         );
     }
     assert!(
         full.cities
             .iter()
-            .all(|city| city.as_ref().expect("tail").unit_count == 36)
+            .all(|city| city.as_ref().expect("tail").unit_count == 37)
     );
     // Explicit T1 (top-left) link targets/positions: T3, B1, B2, B3 at 10% offsets.
     let t1 = UnitTable::parse(&full.cities[0].as_ref().expect("tail").unit_table).unwrap();
@@ -234,33 +260,33 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
         );
     }
     assert_eq!(t1.units[33].connections, vec![32]);
-    // Explicit B3 (bottom-right): partner wraps to T1; targets T2, T3, B1, B2.
+    // Explicit B3 (bottom-right): partner is B2; targets T1, T2, T3, B1.
     let b3 = UnitTable::parse(&full.cities[5].as_ref().expect("tail").unit_table).unwrap();
     assert_eq!(
         b3.units[18].site_uid(),
-        Some(CITY_UID_BASE),
-        "B3 partner wraps to T1"
+        Some(CITY_UID_BASE + 4),
+        "B3 partner is B2"
     );
     let expected_b3 = [
         (
-            0x4109_A3CE,
+            0x4109_A3C9,
+            [-1638.4, 1638.4, SCHEMATIC_UNIT_Z],
+            CITY_UID_BASE,
+        ),
+        (
+            0x4109_A3C8,
             [-819.2, 1638.4, SCHEMATIC_UNIT_Z],
             CITY_UID_BASE + 1,
         ),
         (
-            0x4109_A3CF,
+            0x4109_A3CB,
             [0.0, 1638.4, SCHEMATIC_UNIT_Z],
             CITY_UID_BASE + 2,
         ),
         (
-            0x4109_A3C8,
+            0x4109_A3CA,
             [-1638.4, 0.0, SCHEMATIC_UNIT_Z],
             CITY_UID_BASE + 3,
-        ),
-        (
-            0x4109_A3C9,
-            [-819.2, 0.0, SCHEMATIC_UNIT_Z],
-            CITY_UID_BASE + 4,
         ),
     ];
     for (offset, &(id, position, site)) in expected_b3.iter().enumerate() {

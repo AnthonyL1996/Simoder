@@ -9,7 +9,7 @@ mod common;
 use common::egb_fixtures::*;
 use common::game_data::ensure_game_data;
 use simoder_mods::schema4::{
-    ConnectivitySummary, DepositLayerMasks, EgbError, REGION_STATE_ENVIRONMENT,
+    ConnectivitySummary, DepositLayerMasks, EgbError, IDENTITY_ROTATION, REGION_STATE_ENVIRONMENT,
     RegionCityPlacement, RegionalEgbInput, RegionalPortal, RoadClass, RoadNetwork,
     RoadNetworkError, RoadSpec, StateEgbTail, StateMap, UnitOptions, UnitTable, build_regional_egb,
     city_state_maps, decode_pathset, decode_state_prefix, donor_city_zones_stock,
@@ -207,9 +207,9 @@ fn fixture_state_assembly_pins_and_determinism() {
         assert_eq!(a_min.region.next_uid, 0x534D_0018);
         assert_eq!(a_full.region.next_uid, 0x534D_001E);
         assert_eq!(b_min.region.next_uid, 0x534D_001B);
-        assert_eq!(a_min.cities[0].as_ref().unwrap().unit_count, 20);
-        assert_eq!(a_full.cities[0].as_ref().unwrap().unit_count, 32);
-        assert_eq!(a_full.cities[0].as_ref().unwrap().next_uid, 0x534D_0020);
+        assert_eq!(a_min.cities[0].as_ref().unwrap().unit_count, 21);
+        assert_eq!(a_full.cities[0].as_ref().unwrap().unit_count, 33);
+        assert_eq!(a_full.cities[0].as_ref().unwrap().next_uid, 0x534D_0021);
         return;
     }
     let region_maps = region_state_maps();
@@ -221,10 +221,10 @@ fn fixture_state_assembly_pins_and_determinism() {
     assert_ne!(a_min_region_raw, a_full_region_raw);
     let b_min_region_raw = check_region_state(&b_min.region, &region_maps, &REGION_B_MIN_PIN, 27);
     assert_eq!(b_min.region.next_uid, 0x534D_001B);
-    // Fixture B full has no pair markers: its region state equals the minimal region state.
-    assert_eq!(b_full.region.unit_table, b_min.region.unit_table);
-    assert_eq!(b_full.region.next_uid, b_min.region.next_uid);
-    assert_eq!(
+    // Fixture B full adds two pair markers for each of its 15 connected city pairs.
+    assert_eq!(b_full.region.unit_count, 27 + 30);
+    assert_eq!(b_full.region.next_uid, b_min.region.next_uid + 30);
+    assert_ne!(
         encode_region_state_with_tail(
             REGION_SIDE_METERS,
             &region_maps,
@@ -236,11 +236,11 @@ fn fixture_state_assembly_pins_and_determinism() {
     );
     let city_maps = city_state_maps(512, &DepositLayerMasks::empty()).unwrap();
     let a0 = a_full.cities[0].as_ref().expect("A-full city 0 tail");
-    assert_eq!(a0.next_uid, 0x534D_0020);
-    check_city_state(0, a0, &city_maps, &CITY_A_FULL_0_PIN, 32);
+    assert_eq!(a0.next_uid, 0x534D_0021);
+    check_city_state(0, a0, &city_maps, &CITY_A_FULL_0_PIN, 33);
     let b0 = b_full.cities[0].as_ref().expect("B-full city 0 tail");
-    assert_eq!(b0.next_uid, 0x534D_0024);
-    check_city_state(0, b0, &city_maps, &CITY_B_FULL_0_PIN, 36);
+    assert_eq!(b0.next_uid, 0x534D_0025);
+    check_city_state(0, b0, &city_maps, &CITY_B_FULL_0_PIN, 37);
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn connectivity_cross_check_accepts_relabelled_and_cityless_great_work_component
     // B1's component has no attached Great Work: no 8C214A11 link and empty proxy connections.
     let b1 =
         UnitTable::parse(&output.cities[2].as_ref().expect("B1 city tail").unit_table).unwrap();
-    assert_eq!(b1.units.len(), 20);
+    assert_eq!(b1.units.len(), 21);
     assert!(b1.units.iter().all(|unit| unit.id != 0x8C21_4A11));
     assert!(b1.units[8].connections.is_empty());
     assert!(b1.units[9].connections.is_empty());
@@ -654,7 +654,7 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     // binds the city's own uid because the city is alone in its road component.
     let city_tail = output.cities[0].as_ref().expect("synthesized city tail");
     let city_units = UnitTable::parse(&city_tail.unit_table).unwrap();
-    assert_eq!(city_units.units.len(), 13);
+    assert_eq!(city_units.units.len(), 14);
     let hub = &city_units.units[7];
     assert_eq!(hub.id, 0x4109_A3CD);
     assert_eq!(hub.site_uid(), Some(CITY_UID_BASE));
@@ -671,6 +671,11 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     // City unit map coordinates normalize by the city's own half extent (2048), not the 8 km 4096.
     assert_eq!(marker.map_x, 0.5);
     assert_eq!(marker.map_y, (-1968.0 + 2048.0) / 4096.0);
+    // The road ends at the border, so the highway junction stands on it, facing into the city.
+    let junction = &city_units.units[13];
+    assert_eq!(junction.id, 0xCDC2_9DB0);
+    assert_eq!(junction.position, [0.0, -2048.0, Z]);
+    assert_eq!(junction.rotation, IDENTITY_ROTATION);
     let city_path = decode_pathset(&city_tail.path_set).unwrap();
     assert_eq!(city_path.points, region_path.points);
 }

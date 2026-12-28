@@ -17,7 +17,7 @@
 //! [`CacheKey`] hashes the deterministic source-tree digest together with the revisions that change
 //! the derived bytes:
 //!
-//! - [`SYNTHESIZER_REVISION`] — the in-memory synthesis contract revision (currently `v17`; see the
+//! - [`SYNTHESIZER_REVISION`] — the in-memory synthesis contract revision (currently `v18`; see the
 //!   constant for what each revision covers);
 //! - [`simoder_formats::region_profile::RASTER_POLICY_VERSION`] — the data-raster policy;
 //! - [`crate::schema4::RESOURCE_DICTIONARY_VERSION`] — the resource-role dictionary.
@@ -147,7 +147,7 @@ use super::{RESOURCE_DICTIONARY_VERSION, SynthesisError, SynthesisPlan};
 /// (`0xF99E6CEA`) EcoMap from the authored `eco.png` blue (groundwater) lane, so in-city grass
 /// `sqrt(soil × groundwater)` matches the region ED field; authored water deposit masks keep the
 /// claim-card rating (and the state water layers only when `eco.png` is absent).
-pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v17";
+pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v18";
 
 /// Cache layout version for the derived path under
 /// `mods/cache/regions/<mod-id>/<cache-key-digest>/` and the receipt schema.

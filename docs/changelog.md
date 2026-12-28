@@ -17,6 +17,36 @@ current build instructions.
 
 ## Unreleased — 0.4.1 (fix)
 
+### Highway junction and trade links for every connected city pair
+
+**Problem.** In road-authored regions the zone tools stayed locked after the player joined the
+highway, because no synthesized city state held a highway junction (`0xCDC29DB0`). Trade links also
+broke in road components of more than two cities: the two cities of a pair used different link ids,
+one city could hold the same id twice, and the region state had no pair markers for them.
+
+**Fix.**
+
+- Every city state with authored roads gets one junction on its entry road, 60 m outside the city
+  border, or nearer when the road ends sooner (`RoadNetwork::highway_junction`). Synthesis fails
+  with `MissingHighwayJunction` if there is no place for it.
+- Link id, region pair marker and trade-table round now all follow the XOR of the two binding
+  indices (`trade_pair_family`), and every road-connected pair gets its two pair markers. The
+  portal hub leads to the `CD` neighbour, or to the first connected city.
+- A region anchor lists only its own pair markers, after its plot auxiliaries.
+- The region upgrade adds the junction to saved cities that lack one. A saved city whose links
+  clash with the new ids keeps its links, and its region then gets no new pair markers. A full
+  reset gives such a region the new links.
+
+**Verification.** The `simoder-mods` and `simoder-formats` tests pass, including four that failed
+before this change. The junction, and the marker layout for one city pair, were tried in the live
+game with states patched by a separate tool. **Not yet proven live:** states made by this code,
+regions with every pair linked, and an upgraded save. The `REGION_A_FULL`, `CITY_A_FULL_0` and
+`CITY_B_FULL_0` SHA-256 pins in `schema4_egb_state` only run with installed game data and must be
+refreshed there.
+
+**Cache.** `SYNTHESIZER_REVISION` bumps `schema4-synthesis-v17` → `v18`, and
+`REGION_UPGRADE_SYNTHESIS_VERSION` 3 → 4.
+
 ### Region-view city plots follow the real city footprint (Poznań 4/8 km)
 
 **Context.** After the claim-map plate fix, the Product Owner reported that in the 3D region view

@@ -204,3 +204,68 @@ fn dimension_mismatch_blocks_non_destructive_upgrade_and_full_reset_requires_con
     .expect("full reset");
     assert_eq!(reset_ok.patched_cities, vec![1026]);
 }
+
+#[test]
+fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
+    let dir = tempdir().expect("tempdir");
+    let state = |units: &[(u32, i32)]| {
+        let raw: Vec<Vec<u8>> = units
+            .iter()
+            .zip(0u32..)
+            .map(|(&(id, site), slot)| encode_unit(slot, id, 100 + slot, site))
+            .collect();
+        build_state(64, 50, 1, &raw)
+    };
+    // City 1026 already trades under other ids, 1027 has no links yet, 1028 has a junction.
+    let saved = [
+        (0, state(&[(0x8C9C_3F0F, 0)])),
+        (1026, state(&[(0x4109_A3CD, 1028), (0x4109_A3CE, 1027)])),
+        (1027, state(&[])),
+        (1028, state(&[(0xCDC2_9DB0, 7)])),
+    ];
+    for (site, bytes) in &saved {
+        let name = "state_file_50_1000.egb";
+        write_gz(&dir.path().join(site.to_string()).join(name), bytes);
+    }
+    let junction = (0xCDC2_9DB0, 0);
+    let baseline = BTreeMap::from([
+        (0, state(&[(0x8C9C_3F0F, 0), (0x9822_2E3C, 0)])),
+        (1026, state(&[(0x4109_A3CD, 1027), (0x4109_A3CE, 1028), junction])),
+        (1027, state(&[(0x4109_A3CD, 1026), (0x4109_A3CF, 1028), junction])),
+        (1028, state(&[junction])),
+    ])
+    .into_iter()
+    .map(|(site, bytes)| (site, (format!("site {site}"), bytes)))
+    .collect();
+
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    let missing: Vec<_> = plan
+        .cities
+        .iter()
+        .map(|city| (city.site_uid, city.missing_unit_ids.clone()))
+        .collect();
+    assert_eq!(
+        missing,
+        vec![
+            (0, vec![]),
+            (1026, vec![0xCDC2_9DB0]),
+            (1027, vec![0x4109_A3CD, 0x4109_A3CF, 0xCDC2_9DB0]),
+            (1028, vec![]),
+        ]
+    );
+
+    let options = RegionUpgradeOptions {
+        apply_deposit_masks: Some(false),
+    };
+    let result = apply_region_upgrade(dir.path(), &plan, &baseline, &options).expect("apply");
+    assert_eq!(result.appended_units_total, 4);
+    let ids = |site: u32| -> Vec<u32> {
+        let bytes = read_gz(&dir.path().join(site.to_string()).join("state_file_50_1000.egb"));
+        let units = state_unit_summaries(&bytes).expect("summaries");
+        units.iter().map(|unit| unit.id).collect()
+    };
+    assert_eq!(ids(0), vec![0x8C9C_3F0F]);
+    assert_eq!(ids(1026), vec![0x4109_A3CD, 0x4109_A3CE, 0xCDC2_9DB0]);
+    assert_eq!(ids(1028), vec![0xCDC2_9DB0]);
+}

@@ -388,9 +388,8 @@ pub fn assert_city_path_translation(
 
 // ---------------------------------------------------------------- city unit helpers
 
-pub const PARTNERS_A: [usize; 6] = [1, 0, 3, 2, 5, 4];
-pub const PARTNERS_B: [usize; 6] = [1, 2, 3, 4, 5, 0];
-pub const LINK_IDS_A: [[u32; 4]; 6] = [
+pub const PARTNERS: [usize; 6] = [1, 0, 3, 2, 5, 4];
+pub const LINK_IDS: [[u32; 4]; 6] = [
     [0x4109_A3CE, 0x4109_A3CF, 0x4109_A3C8, 0x4109_A3C9],
     [0x4109_A3CF, 0x4109_A3CE, 0x4109_A3C9, 0x4109_A3C8],
     [0x4109_A3CE, 0x4109_A3CF, 0x4109_A3CA, 0x4109_A3CB],
@@ -398,7 +397,6 @@ pub const LINK_IDS_A: [[u32; 4]; 6] = [
     [0x4109_A3C8, 0x4109_A3C9, 0x4109_A3CA, 0x4109_A3CB],
     [0x4109_A3C9, 0x4109_A3C8, 0x4109_A3CB, 0x4109_A3CA],
 ];
-pub const LINK_IDS_B: [[u32; 4]; 6] = [[0x4109_A3CE, 0x4109_A3CF, 0x4109_A3C8, 0x4109_A3C9]; 6];
 
 #[allow(clippy::too_many_arguments)]
 pub fn assert_city_core(
@@ -411,6 +409,7 @@ pub fn assert_city_core(
     marker: [f32; 2],
     partner: usize,
     link_ids: Option<&[u32; 4]>,
+    junction_outset: f32,
     expected_next_uid: u32,
 ) {
     assert_eq!(table.next_uid(), expected_next_uid);
@@ -535,8 +534,8 @@ pub fn assert_city_core(
         None => {
             assert_eq!(
                 table.units.len(),
-                cursor + 1,
-                "minimal city: one marker after the core"
+                cursor + 2,
+                "minimal city: one marker and the junction after the core"
             );
         }
         Some(ids) => {
@@ -577,8 +576,8 @@ pub fn assert_city_core(
             cursor += 3 * ids.len();
             assert_eq!(
                 table.units.len(),
-                cursor + 1,
-                "full city: one marker after the links"
+                cursor + 2,
+                "full city: one marker and the junction after the links"
             );
         }
     }
@@ -589,5 +588,31 @@ pub fn assert_city_core(
     assert_eq!(marker_unit.flags, 14);
     assert_eq!(marker_unit.site_uid(), None);
     assert!(marker_unit.connections.is_empty());
-    assert_eq!(marker_unit.uid, expected_next_uid - 1);
+    assert_eq!(marker_unit.uid, expected_next_uid - 2);
+    // The highway junction sits on the same entry road, on or outside the 4096 m border.
+    let junction = &table.units[cursor + 1];
+    assert_eq!(junction.id, 0xCDC2_9DB0);
+    let axis = usize::from(marker[1].abs() > marker[0].abs());
+    let side = marker[axis].signum();
+    let mut expected = [marker[0], marker[1], Z];
+    expected[axis] = side * (4096.0 + junction_outset);
+    for (got, want) in junction.position.iter().zip(expected) {
+        assert!((got - want).abs() < 0.01, "junction {got} vs {want}");
+    }
+    let mut inward = [0.0_f32; 2];
+    inward[axis] = -side;
+    let [x, y] = inward;
+    for (got, want) in junction
+        .rotation
+        .iter()
+        .zip([y, -x, 0.0, x, y, 0.0, 0.0, 0.0, 1.0])
+    {
+        assert!((got - want).abs() < 1e-4, "junction row {got} vs {want}");
+    }
+    assert_eq!(junction.flags, 14);
+    assert_eq!(junction.control16, [0, 0, 0xFFFF_FFFF, 0]);
+    assert_eq!(junction.bins.len(), 11);
+    assert!(junction.bins.iter().all(|&(_, value)| value == 0));
+    assert!(junction.connections.is_empty());
+    assert_eq!(junction.uid, expected_next_uid - 1);
 }

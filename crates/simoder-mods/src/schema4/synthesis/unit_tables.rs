@@ -18,10 +18,10 @@
 //!   its Great Work's site + aux units and both plot auxiliaries (and to its pair markers when
 //!   enabled); the Great Work site connects its component's anchors and its aux units, and each
 //!   aux connects the first/second component anchor and the site.
-//! - **Tier R2 (option `pair_markers`):** two `0x98222E3C` pair markers per two-city component at
-//!   the 10% offset (`city_i + 0.1 * (partner - city_i)`), each connected to its own city anchor
-//!   and its partner's pair marker; the anchors also list their own and their partner's pair
-//!   marker.
+//! - **Tier R2 (option `pair_markers`):** two `0x98222E38..3F` pair markers (one per direction)
+//!   for every pair of cities in the same road component that has a [`trade_pair_family`], at the
+//!   10% offset (`city_i + 0.1 * (partner - city_i)`), each connected to its own city anchor and to
+//!   the marker of the other direction; the anchors also list their own pair markers.
 //!
 //! City layout follows section 3.3: the shipped 8 km donor 14-unit tail is rebuilt/extended with
 //! one CityBox per region city, one Great-Works proxy per Great Work, a Great-Works link unit for
@@ -48,27 +48,31 @@
 //!
 //! # Trade partner / link ids
 //!
-//! `0x4109A3CD`'s `0x29BFE583` bin carries the trade partner city uid: for a two-city component
-//! the other city, otherwise the next city in the same component (cyclic in binding order). A city
-//! alone in its road component (including a single-city region) is its own partner: it has no
-//! road-connected trading partner, so the hub binds its own uid and Tier C2 emits no other-city
-//! links for it; links to an isolated target city are likewise omitted (no B trade row exists for
-//! an unconnected pair). For components of exactly two cities with at most three components the
-//! other-city link ids mirror the Vanilla B trade-row families (in-cluster `CD`; `CE/CF` for
-//! component ranks 0-1; `C8/C9` for 0-2; `CA/CB` for 1-2, first id when both cities have the same
-//! position inside their component). Other shapes (for example one component holding six cities)
-//! fall back to `0x4109A3CD` for the cyclic partner and `0x4109A3CE`, `0x4109A3CF`, `0x4109A3C8`,
-//! `0x4109A3C9`, `0x4109A3CA`, `0x4109A3CB` in target binding order for the remaining links.
+//! Every link unit's `0x29BFE583` bin carries the uid of the city it leads to. Its id is
+//! `0x4109A3C8 + family`, where the family is the XOR of the two binding indices
+//! ([`trade_pair_family`]): XOR 1 -> `CD`, 2 -> `CE`, 3 -> `CF`, 4 -> `C8`, 5 -> `C9`, 6 -> `CA`,
+//! 7 -> `CB`. The region pair marker of the same pair is `0x98222E38 + (family ^ 1)`, and the
+//! `08068AEE` pair rows use the same XOR as their round, so both cities, the region and the trade
+//! table name one pair the same way. This is the retail layout of Caspiar (six cities) and
+//! Confluence (five cities). A pair whose XOR is 8 or more has no family and gets no units.
+//!
+//! The portal hub is the link to the `CD` neighbour (`city_index ^ 1`), or to the first connected
+//! partner when that neighbour is missing or in another component. A city alone in its road
+//! component (including a single-city region) is its own partner: the hub keeps `0x4109A3CD`,
+//! binds its own uid, and Tier C2 emits no other-city links for it; links to an isolated target
+//! city are likewise omitted (no B trade row exists for an unconnected pair).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use thiserror::Error;
 
 use crate::schema4::deposits::ClaimRatings;
 
+use super::ep1_city::EP1_JUNCTION_MARKER_ID;
 use super::region_units::{
     NORTH_PLOT_AUX_ID, NORTH_PLOT_AUX_Y_OFFSET, PLOT_AUX_Z_OFFSET, SHARED_PLOT_ANCHOR_ID,
-    SOUTH_PLOT_AUX_ID, SOUTH_PLOT_AUX_Y_OFFSET, anchor_bins, control16, placed_record,
+    SOUTH_PLOT_AUX_ID, SOUTH_PLOT_AUX_Y_OFFSET, anchor_bins, control16,
+    highway_junction_bins, pair_marker_family, pair_marker_rotation, placed_record,
 };
 use super::road_network::EdgeMarkerLocal;
 use super::units::{
@@ -91,7 +95,8 @@ pub const REGION_AUX_SOUTH_ID: u32 = 0xF9CB_4467;
 /// Region aux node at local `(0, 4000)`.
 pub const REGION_AUX_NORTH_ID: u32 = 0xC557_A5D1;
 /// Trading city connection hub (`0x29BFE583` bin = road-connected trade-partner uid, or the
-/// city's own uid when it is alone in its road component).
+/// city's own uid when it is alone in its road component). This is the link id of an XOR 1 pair;
+/// a hub bound to another partner carries that pair's id.
 pub const TRADING_CITY_CONNECTION_ID: u32 = 0x4109_A3CD;
 /// Rail portal unit id.
 pub const RAIL_PORTAL_ID: u32 = 0xA30B_4F58;
@@ -113,17 +118,6 @@ pub const GREAT_WORK_CITY_PROXY_ID: u32 = 0x3232_4E80;
 pub const GREAT_WORK_CITY_LINK_ID: u32 = 0x8C21_4A11;
 /// Trade-link template family (all `0x4109A3C8..CD` share one 945-bin set).
 pub const TRADE_LINK_TEMPLATE_ID: u32 = 0x4109_A3C8;
-/// Trade link to the primary/partner city (`0x4109A3CD` hub).
-pub const TRADE_LINK_PARTNER_ID: u32 = TRADING_CITY_CONNECTION_ID;
-/// Remaining Vanilla trade-link family ids in fallback order.
-pub const TRADE_LINK_FALLBACK_IDS: [u32; 6] = [
-    0x4109_A3CE,
-    0x4109_A3CF,
-    0x4109_A3C8,
-    0x4109_A3C9,
-    0x4109_A3CA,
-    0x4109_A3CB,
-];
 /// Schematic height of trading/link/pair units above the terrain (`244.7` m; donor trading z,
 /// about +1,090 m above the flat `-846` road level, matching Caspiar's schematic height).
 pub const SCHEMATIC_UNIT_Z: f32 = super::state_templates::TRADING_POSITION[2];
@@ -193,13 +187,12 @@ pub struct UnitGraphInput<'a> {
     pub great_work_components: &'a [Option<usize>],
 }
 
-/// Optional unit tiers. [`UnitOptions::minimal`] is the Tier R1 / core city set emitted by
-/// `plan_region`/mount; [`UnitOptions::full`] adds the Vanilla-parity Tier R2 pair markers and
-/// Tier C2 other-city trade links and is a library / offline-verifier tier only (no plan or mount
-/// configuration selects it).
+/// Optional unit tiers. [`UnitOptions::full`] is the tier `plan_region`/mount emits for
+/// road-authored regions; [`UnitOptions::minimal`] leaves out the Tier R2 pair markers and the
+/// Tier C2 other-city trade links.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UnitOptions {
-    /// Emit region `0x98222E3C` pair markers for two-city components (Tier R2).
+    /// Emit region `0x98222E38..3F` pair markers for road-connected city pairs (Tier R2).
     pub pair_markers: bool,
     /// Emit city other-city trade links and remote boat/air proxies (Tier C2).
     pub trade_links: bool,
@@ -207,7 +200,7 @@ pub struct UnitOptions {
 
 impl UnitOptions {
     /// Minimal evidence-based set: region Tier R1 + core city units without pair markers or remote
-    /// links. This is the tier `plan_region`/mount always emits.
+    /// links.
     pub const fn minimal() -> Self {
         Self {
             pair_markers: false,
@@ -215,8 +208,7 @@ impl UnitOptions {
         }
     }
 
-    /// Vanilla-parity set: Tier R1 + R2 + core city units + Tier C2 trade links. Library and
-    /// offline-verifier tier only; `plan_region`/mount never select it.
+    /// Vanilla-parity set: Tier R1 + R2 + core city units + Tier C2 trade links.
     pub const fn full() -> Self {
         Self {
             pair_markers: true,
@@ -268,6 +260,9 @@ pub struct CityUnitInputs<'a> {
     pub interchange_markers: &'a [([f32; 3], [f32; 9])],
     /// City-local edge-marker placements from `RoadNetwork::edge_marker`.
     pub edge_markers: &'a [EdgeMarkerLocal],
+    /// City-local highway junction (`0xCDC29DB0`) from `RoadNetwork::highway_junction`. Without
+    /// one the zone tools stay locked after the player joins the highway.
+    pub highway_junction: Option<EdgeMarkerLocal>,
     /// Unit tier options.
     pub options: UnitOptions,
 }
@@ -346,92 +341,52 @@ pub enum UnitPlanError {
     },
 }
 
-/// Trade partner index for `city_index`: other city of a two-city component, otherwise the next
-/// city in the same road component (cyclic in binding order). A city alone in its component
-/// (including a single-city region) is its own partner: there is no road-connected trading
-/// partner to bind, so callers bind its own uid instead of an unconnected city.
-pub fn trade_partner_index(city_index: usize, city_components: &[usize]) -> usize {
-    let count = city_components.len();
-    if count <= 1 {
-        return city_index;
+/// Trade family (`0..=7`, never `4`) shared by both directions of one city pair.
+///
+/// Retail keys the city-side link (`0x4109A3C8 + family`), the region pair marker
+/// ([`pair_marker_family`]) and the `08068AEE` pair rows (`trade_pair_round`) on the XOR of the two
+/// binding indices: `family = ((first ^ second) + 4) % 8`. The formula reproduces the Confluence
+/// pair table and the Vanilla six-city table, and it gives each city at most one link per family.
+/// Returns `None` for a city paired with itself and for an XOR of `8` or more: there are only
+/// seven link families, so such a pair has no link of its own.
+pub fn trade_pair_family(first: usize, second: usize) -> Option<u8> {
+    match first ^ second {
+        xor @ 1..=7 => Some(((xor + 4) % 8) as u8),
+        _ => None,
     }
-    let component = city_components[city_index];
-    let members: Vec<usize> = (0..count)
-        .filter(|&index| city_components[index] == component)
-        .collect();
-    if members.len() == 2 {
-        return if members[0] == city_index {
-            members[1]
-        } else {
-            members[0]
-        };
-    }
-    if members.len() > 1 {
-        let position = members
-            .iter()
-            .position(|&index| index == city_index)
-            .unwrap_or(0);
-        return members[(position + 1) % members.len()];
-    }
-    city_index
 }
 
-/// Trade-link unit id for `city_index -> target_index`.
-///
-/// Returns `0x4109A3CD` for the partner target. For the Vanilla-compatible shape (every component
-/// has exactly two cities and there are at most three components) the other-city ids follow the B
-/// trade-row families: component ranks (0,1) -> `0x4109A3CE`/`0x4109A3CF`, (0,2) ->
-/// `0x4109A3C8`/`0x4109A3C9`, (1,2) -> `0x4109A3CA`/`0x4109A3CB`; the first id is used when both
-/// cities hold the same local index inside their component, the second otherwise. Any other shape
-/// assigns the remaining fallback ids in target binding order over the non-isolated targets. A
-/// city alone in its component is its own partner, so no target maps to `0x4109A3CD`;
-/// [`city_unit_table`] emits no Tier C2 links for an isolated city or to an isolated target, so
-/// the fallback list follows the emitted targets (when every other city is isolated the first
-/// fallback id is returned for direct calls).
-pub fn trade_link_unit_id(
-    city_index: usize,
-    target_index: usize,
-    city_components: &[usize],
-) -> u32 {
-    if target_index == trade_partner_index(city_index, city_components) {
-        return TRADE_LINK_PARTNER_ID;
+/// Road-connected cities that `city_index` trades with directly, in binding order: every other
+/// city of its component that has a [`trade_pair_family`] with it.
+fn connected_partners(city_index: usize, city_components: &[usize]) -> Vec<usize> {
+    (0..city_components.len())
+        .filter(|&target| {
+            city_components[target] == city_components[city_index]
+                && trade_pair_family(city_index, target).is_some()
+        })
+        .collect()
+}
+
+/// Trade partner index for `city_index`, the city its portal hub is bound to: the
+/// `0x4109A3CD` neighbour (`city_index ^ 1`) when it is in the same road component, otherwise the
+/// first connected partner in binding order. A city without one (alone in its component, or a
+/// single-city region) is its own partner, so callers bind its own uid instead of an unconnected
+/// city.
+pub fn trade_partner_index(city_index: usize, city_components: &[usize]) -> usize {
+    let partners = connected_partners(city_index, city_components);
+    let neighbour = city_index ^ 1;
+    if partners.contains(&neighbour) {
+        return neighbour;
     }
-    let mut labels: Vec<usize> = city_components.to_vec();
-    labels.sort_unstable();
-    labels.dedup();
-    let two_city_components = labels.iter().all(|&label| {
-        city_components
-            .iter()
-            .filter(|&&value| value == label)
-            .count()
-            == 2
-    });
-    if two_city_components && (2..=3).contains(&labels.len()) {
-        let rank = |label: usize| labels.iter().position(|&value| value == label).unwrap_or(0);
-        let local_index = |city: usize| -> usize {
-            let label = city_components[city];
-            (0..city)
-                .filter(|&index| city_components[index] == label)
-                .count()
-        };
-        let city_rank = rank(city_components[city_index]);
-        let target_rank = rank(city_components[target_index]);
-        let pair = (city_rank.min(target_rank), city_rank.max(target_rank));
-        let (same_rank_id, other_rank_id) = match pair {
-            (0, 1) => (0x4109_A3CE, 0x4109_A3CF),
-            (0, 2) => (0x4109_A3C8, 0x4109_A3C9),
-            (1, 2) => (0x4109_A3CA, 0x4109_A3CB),
-            _ => (TRADE_LINK_FALLBACK_IDS[0], TRADE_LINK_FALLBACK_IDS[1]),
-        };
-        return if local_index(city_index) == local_index(target_index) {
-            same_rank_id
-        } else {
-            other_rank_id
-        };
-    }
-    let xor = city_index ^ target_index;
-    let position = xor.saturating_sub(1);
-    TRADE_LINK_FALLBACK_IDS[position % TRADE_LINK_FALLBACK_IDS.len()]
+    partners.first().copied().unwrap_or(city_index)
+}
+
+/// City-side trade-link unit id for `city_index -> target_index`:
+/// `0x4109A3C8 +` [`trade_pair_family`]. Both directions of a pair share one id. Returns `None`
+/// when the pair has no family.
+pub fn trade_link_unit_id(city_index: usize, target_index: usize) -> Option<u32> {
+    trade_pair_family(city_index, target_index)
+        .map(|family| TRADE_LINK_TEMPLATE_ID + u32::from(family))
 }
 
 /// Clone the donor city record at `slot`, require its id to equal `expected_id` and return the
@@ -575,10 +530,11 @@ fn allocate_uids(units: &mut [UnitRecord]) -> Result<UnitTable, UnitPlanError> {
 /// `[0x0EAA3965, 0xDA9FC2BA, 0xDA9FC2BA]`, then two plot auxiliaries per city in binding order
 /// (`0x752D7FDD` south at `[x, y - 4000, anchor_z + 800]`, `0x133D5E11` north at
 /// `[x, y + 4000, anchor_z + 800]`, flags 14, ctrl `[0, 0, 0xFFFFFFFF, 3]`), then (when
-/// `pair_markers`) two `0x98222E3C` per two-city component in binding order. The deposit claim
+/// `pair_markers`) two pair markers per road-connected pair, ordered by first and second city. The
+/// deposit claim
 /// ratings come from [`RegionCityPlacement::deposit_ratings`], defaulting to
 /// [`ClaimRatings::ZERO`] when absent. Connections and uids are bound as documented on the module;
-/// anchor connections list pair markers (when enabled), component Great-Work site/aux units, and
+/// anchor connections list component Great-Work site/aux units, the plot auxiliaries and
 /// the two plot auxiliaries, in that order.
 ///
 /// The 155-bin `0x7C69400A` route controller and approach/junction/interchange markers of the full
@@ -683,37 +639,46 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
         units.push(north);
         plot_aux_slots.push((south_slot, north_slot));
     }
-    // 4. Optional Tier R2 pair markers for two-city components.
-    let mut pair_slots: HashMap<usize, usize> = HashMap::new();
+    // 4. Optional Tier R2 pair markers: one per direction of every road-connected pair.
+    let mut pair_slots: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     if options.pair_markers {
-        let mut labels: Vec<usize> = graph.city_components.to_vec();
-        labels.sort_unstable();
-        labels.dedup();
-        for label in labels {
-            let members: Vec<usize> = (0..cities.len())
-                .filter(|&index| graph.city_components[index] == label)
-                .collect();
-            if members.len() != 2 {
-                continue;
-            }
-            let (first, second) = (members[0], members[1]);
-            for (from, to) in [(first, second), (second, first)] {
-                let mut record = template(PAIR_MARKER_ID, 0)?;
-                let from_city = cities[from];
-                let to_city = cities[to];
-                record.place(
-                    [
-                        from_city.x_meters + 0.1 * (to_city.x_meters - from_city.x_meters),
-                        from_city.y_meters + 0.1 * (to_city.y_meters - from_city.y_meters),
-                        SCHEMATIC_UNIT_Z,
-                    ],
-                    IDENTITY_ROTATION,
-                    REGION_UNIT_MAP_HALF,
-                );
-                record.uid = 0;
-                record.set_connections(Vec::new());
-                pair_slots.insert(from, units.len());
-                units.push(record);
+        for first in 0..cities.len() {
+            for second in connected_partners(first, graph.city_components) {
+                if second < first {
+                    continue;
+                }
+                let Some(marker_id) =
+                    trade_pair_family(first, second).and_then(pair_marker_family)
+                else {
+                    continue;
+                };
+                for (from, to) in [(first, second), (second, first)] {
+                    let mut record = template(PAIR_MARKER_ID, 0)?;
+                    record.id = marker_id;
+                    let from_city = cities[from];
+                    let to_city = cities[to];
+                    let dx = to_city.x_meters - from_city.x_meters;
+                    let dy = to_city.y_meters - from_city.y_meters;
+                    let length = dx.hypot(dy);
+                    let rotation = if length > 0.0 {
+                        pair_marker_rotation([dx / length, dy / length])
+                    } else {
+                        IDENTITY_ROTATION
+                    };
+                    record.place(
+                        [
+                            from_city.x_meters + 0.1 * dx,
+                            from_city.y_meters + 0.1 * dy,
+                            SCHEMATIC_UNIT_Z,
+                        ],
+                        rotation,
+                        REGION_UNIT_MAP_HALF,
+                    );
+                    record.uid = 0;
+                    record.set_connections(Vec::new());
+                    pair_slots.insert((from, to), units.len());
+                    units.push(record);
+                }
             }
         }
     }
@@ -721,13 +686,6 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
     for city_index in 0..cities.len() {
         let component = graph.city_components[city_index];
         let mut connections: Vec<u32> = Vec::new();
-        if let Some(&own_pair) = pair_slots.get(&city_index) {
-            let partner = trade_partner_index(city_index, graph.city_components);
-            connections.push(own_pair as u32);
-            if let Some(&partner_pair) = pair_slots.get(&partner) {
-                connections.push(partner_pair as u32);
-            }
-        }
         for (work_index, &(site_slot, aux_a, aux_b)) in work_slots.iter().enumerate() {
             if graph.great_work_components[work_index] == Some(component) {
                 connections.push(site_slot as u32);
@@ -738,6 +696,11 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
         let (south_slot, north_slot) = plot_aux_slots[city_index];
         connections.push(south_slot as u32);
         connections.push(north_slot as u32);
+        connections.extend(
+            pair_slots
+                .range((city_index, 0)..(city_index + 1, 0))
+                .map(|(_, &own_pair)| own_pair as u32),
+        );
         units[anchor_slots[city_index]].set_connections(connections);
         units[south_slot].set_connections(vec![anchor_slots[city_index] as u32]);
         units[north_slot].set_connections(vec![anchor_slots[city_index] as u32]);
@@ -773,13 +736,11 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
                 .unwrap_or_else(|| vec![site_slot as u32]),
         );
     }
-    for (city_index, &own_pair) in &pair_slots {
-        let partner = trade_partner_index(*city_index, graph.city_components);
-        let mut connections = vec![anchor_slots[*city_index] as u32];
-        if let Some(&partner_pair) = pair_slots.get(&partner) {
-            connections.push(partner_pair as u32);
-        }
-        units[own_pair].set_connections(connections);
+    for (&(from, to), &own_pair) in &pair_slots {
+        units[own_pair].set_connections(vec![
+            anchor_slots[from] as u32,
+            pair_slots[&(to, from)] as u32,
+        ]);
     }
     allocate_uids(&mut units)
 }
@@ -874,7 +835,8 @@ pub fn city_box_records(
 /// `C557A5D1`, `9085E5AC`, `4109A3CD` hub, `A70FD2CA` road portal, `A30B4F58` rail portal,
 /// `B9426ECA` boat portal, `C069767C` air portal, (`trade_link`, `B9426ECA`, `C069767C`) per
 /// non-partner, non-isolated city when `trade_links`, then one `0x22DD0345` per supplied edge
-/// marker. City-unit map coordinates normalize by the city's box X half (`width / 2`, see
+/// marker and the `0xCDC29DB0` highway junction when supplied. City-unit map coordinates
+/// normalize by the city's box X half (`width / 2`, see
 /// [`RegionCityPlacement::box_half_meters`]); the donor 8 km city uses `4096`.
 ///
 /// # Errors
@@ -894,6 +856,7 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         rail_portal,
         interchange_markers,
         edge_markers,
+        highway_junction,
         options,
     } = *inputs;
     validate_common(cities, great_works, &graph)?;
@@ -998,6 +961,9 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
     let partner_index = trade_partner_index(city_index, graph.city_components);
     let partner_uid = cities[partner_index].uid;
     let mut trading = donor_record(donor_units, 7, TRADING_CITY_CONNECTION_ID)?;
+    if let Some(link_id) = trade_link_unit_id(city_index, partner_index) {
+        trading.id = link_id;
+    }
     trading.set_site_uid(partner_uid)?;
     let near_portal = (portal_position[0] - TRADING_LOCAL_DONOR[0])
         .hypot(portal_position[1] - TRADING_LOCAL_DONOR[1])
@@ -1067,13 +1033,14 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
     // a link (connected-pairScope evidence, Fixture B2 detached).
     if options.trade_links && !is_isolated_city(city_index, graph.city_components) {
         for (target_index, &target) in cities.iter().enumerate() {
-            if target_index == city_index
-                || target_index == partner_index
+            if target_index == partner_index
                 || is_isolated_city(target_index, graph.city_components)
             {
                 continue;
             }
-            let link_id = trade_link_unit_id(city_index, target_index, graph.city_components);
+            let Some(link_id) = trade_link_unit_id(city_index, target_index) else {
+                continue;
+            };
             let mut link = template(TRADE_LINK_TEMPLATE_ID, 0)?;
             link.id = link_id;
             link.set_site_uid(target.uid)?;
@@ -1124,6 +1091,21 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         record.place(marker.position, marker.rotation, map_half);
         record.uid = 0;
         record.set_connections(Vec::new());
+        units.push(record);
+    }
+    // 11. Highway junction (0xCDC29DB0): the unit whose rules unlock the zone tools once the
+    // player's road joins the highway. Every retail city state carries at least one.
+    if let Some(junction) = highway_junction {
+        let mut record = placed_record(
+            EP1_JUNCTION_MARKER_ID,
+            0,
+            junction.position,
+            junction.rotation,
+            14,
+            control16(0, 0),
+            highway_junction_bins(),
+        );
+        record.place(junction.position, junction.rotation, map_half);
         units.push(record);
     }
     allocate_uids(&mut units)
