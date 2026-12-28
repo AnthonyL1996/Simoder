@@ -364,3 +364,47 @@ fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
         .expect("second plan");
     assert!(!again.is_stale, "a second upgrade finds nothing to add");
 }
+
+#[test]
+fn upgrade_after_a_city_moved_adds_no_second_proxies_or_markers() {
+    let dir = tempdir().expect("tempdir");
+    let region = |x: f32| {
+        build_state(
+            64,
+            50,
+            1,
+            &[
+                encode_unit_at(0, 0x8C9C_3F0F, 1026, [0.2, 0.5], None, &[2]),
+                encode_unit_at(1, 0x8C9C_3F0F, 1027, [x, 0.5], None, &[3]),
+                encode_unit_at(2, 0x9822_2E3C, 300, [0.2 + x / 10.0, 0.5], None, &[0, 3]),
+                encode_unit_at(3, 0x9822_2E3C, 301, [x - 0.06, 0.5], None, &[1, 2]),
+            ],
+        )
+    };
+    let city = |x: f32| {
+        build_state(
+            64,
+            50,
+            1,
+            &[
+                encode_unit_at(0, 0x4109_A3CE, 300, [0.5, 0.5], Some(1027), &[1, 2]),
+                encode_unit_at(1, 0xB942_6ECA, 301, [x, 0.5], Some(0), &[0]),
+                encode_unit_at(2, 0xC069_767C, 302, [x, 0.5], Some(0), &[0]),
+            ],
+        )
+    };
+    let mut baseline = BTreeMap::new();
+    for (site, saved, moved) in [
+        (0, region(0.8), region(0.7)),
+        (1026, city(1.8), city(1.7)),
+    ] {
+        let name = "state_file_50_1000.egb";
+        write_gz(&dir.path().join(site.to_string()).join(name), &saved);
+        baseline.insert(site, (format!("site {site}"), moved));
+    }
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    for city in &plan.cities {
+        assert!(city.missing_unit_ids.is_empty(), "site {}", city.site_uid);
+    }
+}

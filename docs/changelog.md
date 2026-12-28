@@ -35,9 +35,10 @@ one city could hold the same id twice, and the region state had no pair markers 
 - A region anchor lists only its own pair markers, after its plot auxiliaries.
 - The region upgrade adds the junction to saved cities that lack one. If a link in any saved city
   clashes with the new ids, the whole region keeps its links and gets no new links or pair
-  markers. A full reset gives such a region the new links.
+  markers. A full reset gives such a region the new links. Without one, a city that is first
+  founded later in such a region starts with the new ids while its neighbours keep the old ones.
 - The region upgrade gives added units uids that the save doesn't use yet; they could repeat the uid
-  of a unit made during play. It matches boat and air portals by place, because the game rewrites
+  of a unit made during play. It matches portals by place, because the game rewrites
   their site bin, and it adds the connections from saved units to the new ones.
 
 **Verification.** The `simoder-mods` and `simoder-formats` tests pass, including four that failed

@@ -1177,7 +1177,13 @@ impl RoadNetwork {
         let mut stretch = vec![outside[0]];
         for pair in outside.windows(2) {
             if stretch.len() == 1 {
-                if inside(pair[1]) {
+                // The box is convex: a road that starts back into it is inside right away.
+                let step = (1.0 / distance(pair[0], pair[1]).max(1.0)).min(0.5);
+                let ahead = [
+                    pair[0][0] + step * (pair[1][0] - pair[0][0]),
+                    pair[0][1] + step * (pair[1][1] - pair[0][1]),
+                ];
+                if inside(ahead) {
                     break;
                 }
             } else if let Some(entry) = box_entry(pair[0], pair[1], city_half) {
@@ -1964,6 +1970,16 @@ mod tests {
         // The road touches the border and turns back: the junction stands on the border.
         let back = [[-3000.0, 0.0], [4096.0, 0.0], [3000.0, 800.0]];
         let (position, inward) = junction_on(&back, [2000.0, 0.0]);
+        near(position, [4096.0, 0.0]);
+        near(inward, [-1.0, 0.0]);
+        // The road touches the border and then crosses the box: again on the border.
+        let across = [
+            [-16_000.0, 0.0],
+            [4096.0, 0.0],
+            [-3900.0, 4000.0],
+            [-4300.0, 4300.0],
+        ];
+        let (position, inward) = junction_on(&across, [3900.0, 0.0]);
         near(position, [4096.0, 0.0]);
         near(inward, [-1.0, 0.0]);
         // The road leaves the box for 60 m and comes back: the junction takes its middle.
