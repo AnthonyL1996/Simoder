@@ -17,6 +17,95 @@ current build instructions.
 
 ## Unreleased — 0.4.1 (fix)
 
+### Region-view city plots follow the real city footprint (Poznań 4/8 km)
+
+**Context.** After the claim-map plate fix, the Product Owner reported that in the 3D region view
+the city plot/footprint for Poznań (8 km) and Swarzędz (4 km) was still the retail 2 km square,
+while the 2 km cities (Suchy Las/Komorniki) looked right. The claim map was verified correct in
+the deployed DLL (`F29CD8C1…` contains `simoderIconTarget` and no `simoderIconScaleNeeded`;
+`po-claim-map.png` shows the 250x141 / 125x70 / 63x35 plates), so the remaining defect is the
+region-view plot, not the claim plate or hit area.
+
+**Root cause.** The native region-view plot border/hover/pick box is built by
+`SC::cToolRegion::CreateRegionUnitBorderEffects` (guest `0x100b905c0`) from the region EcoGame's
+single retail 2 km `PlayArea` (`SCToolRegion.cpp:2426-2437`) transformed by the region unit's
+world transform (`RegionalTransformToBoxTransform`, `:2239`; `SCEcoUtilities.cpp:952-987` copies
+the anchor transform and adjusts only translation). Road-authored plot anchors (`0x8C9C3F0F`)
+were emitted with flags 14 and scale 1.0, so every city's plot and `mRegionUnitBounds` pick box
+were the 2 km retail square. The mod's `region.toml`/`city.toml` extents and the host's
+`mapGeometry` already carried the real sizes; no per-city extent reached the region-view unit.
+
+**Fix.** The road-authored region plot anchor now carries its city's real footprint on the unit's
+uniform scale: `units::UnitRecord::apply_region_plot_scale` sets
+`max(box_half_x, box_half_y) / REGION_PLOT_BASE_HALF_METERS` (`1024` m) and sets
+`UNIT_FLAG_SCALE` only when the factor is not 1.0. A `2 km` anchor keeps flags 14 and scale 1.0
+(byte-identical to retail); `4 km` cities carry 2.0, `8 km` 4.0 and `32 km` 16.0.
+`unit_tables::region_unit_table` applies this to every `0x8C9C3F0F` anchor; shared-plot anchors
+(5×2 km Confluence shape, which has no per-city extent fields) stay scale 1.0. Plot auxiliaries,
+Great Work sites, CityBoxes, the claim map and the `map.png` frame are unchanged.
+
+**Verification.** `schema4_region_view_uids` (the 32 km 8/4/4/2/2 Poznań-shape fixture) asserts
+the 2 km anchors keep flags 14/scale 1.0 and the 4 km/8 km anchors carry `UNIT_FLAG_SCALE` with
+scale 2.0/4.0; `schema4_egb_plan` asserts the 4 km single-city anchor scale 2.0; focused
+`schema4_region_view_uids`/`schema4_multicity`/`schema4_transport_synthesis`/`schema4_egb_plan`/
+`schema4_egb_shared_plot` = 28 passed. Full `simoder-mods` suite and `cargo doc -p simoder-mods
+--no-deps` (`RUSTDOCFLAGS=-D warnings`) and `cargo check -p simoder-mods --target
+i686-pc-windows-msvc` pass (see the task record). Live region-view verification on a rebuilt DLL
+is required: the native border-effect mesh must honour the anchor's source-transform scale
+(the `mRegionUnitBounds` pick box is transformed by the same scale). No MCP live session and no
+claim-map change in this pass.
+
+
+
+### City-state water table derives from `eco.png` groundwater (Poznań R9)
+
+**Context.** PO playtest screenshots on the deployed 0.4.1 build showed the Komorniki plot
+ground olive/tan (and dry) in both city view and the active plot square of region view, while the
+surrounding region was green; no such square appeared at Luboń/Poznań. The active plot — in city
+view and in region view — is drawn from the city state's EcoMaps, while pages outside it use the
+region ED field. R6l derived the city's forest (`0x1D52BE3E`, `eco.png` G lane) and soil
+(`0x28F896A4`, R lane) from the authored field, but the city's water-table/groundwater EcoMap
+(`0x0F92DC56`, the combined EcoMap's blue lane feeding `grassAmount = sqrt(soil × groundwater)`)
+still came from the authored water **deposit** mask. The region ED field carries the full
+groundwater lane (`B = 255`), while the Poznań water masks are 22.9 % mean for Komorniki/Suchy Las,
+61 % Swarzędz and 91.6 % Poznań/Luboń. Predicted in-plot grass: Komorniki `sqrt(0.78 × 0.23) =`
+0.42 against 0.88–0.89 outside; Luboń/Poznań 0.80 against 0.83 (visually identical) — matching the
+PO screenshots. Forest/soil crops already match the region ED field (the only difference is the
+16 m half-pixel crop rounding at the plot edge).
+
+**Fix.** `eco_state::city_eco_layers` now also returns the blue lane as
+`CityEcoLayers::groundwater` (south-first, `min(v × 257, 65534)` like forest/soil);
+`state::city_state_maps_with_terrain_and_eco` writes it into the water-table layer (`0x0F92DC56`)
+and its static-water mirror (`0xF99E6CEA`) when `eco.png` is authored, before the deposit-mask
+branch. With `eco.png` present the state water layers therefore equal the region ED groundwater
+lane and in-city grass `sqrt(soil × groundwater)` matches the region. The authored water deposit
+masks still drive the claim-card water rating (`ClaimRatings::from_city`, unchanged) and keep the
+state water layers when no `eco.png` is authored; absent eco and donor-flat `(255,0,255)` keep the
+stock `65534` water-table defaults (donor-flat state maps are unchanged). Note the consequence:
+the in-game water table now follows `eco.png` B (full in the Poznań mod, matching the README's
+"full groundwater lane" design) instead of the deposit rating; a mod that wants scarce water in
+the state must lower the `eco.png` blue lane (and region ED) as well.
+
+**Tests.** New `schema4_eco_state` cases assert the water-table and static-water layers equal the
+blue lane (`200 → 51400`) and that an authored water mask (mean 15000, claim rating 1) never
+reaches the state water layers when `eco.png` is present; unit tests in `eco_state` cover the
+blue lane in the 1:1 and 4×4 downsample crops; `schema4_state` and `schema4_cache_writer` stay
+green. **Pre-existing failures on this base (not introduced here):**
+`schema4_eco::absent_eco_keeps_the_donor_ed_default` and
+`schema4_eco_state::flat_donor_eco_synthesizes_the_same_plan_as_absent_eco` fail because the
+neutral installed `59504252` (`forestMapMinMax`) payload is not the all-zero table the e860e52c
+tests assumed (the neutralization only clears the four region-brush arrays), while a donor-flat
+`eco.png` rebuilds 341 × `[0.0, 0.0]` from the flat ED tiles; the plan diff is isolated to that
+one region property.
+
+**Cache.** `SYNTHESIZER_REVISION` bumps `schema4-synthesis-v16` → `v17`; a fresh region (or
+cleared derived cache) is required to pick up the new city-state water layers.
+
+**Docs.** `docs/formats/region-mods.md` (city-state EcoMap section, orientation, role table),
+`docs/guides/region-authoring.md` (orientation + EcoData section), `state.rs`/`eco_state.rs`/
+`cache.rs` rustdoc and the `eco_state` unit-test fixtures describe the blue-lane derivation and
+the claim-rating/state-layer split.
+
 ### 3D region-view roads, ramps and rail restored for mixed-size regions (Poznań R8)
 
 **Context.** The native 3D region view draws the authored regional highway/ramp/rail network from
@@ -41,6 +130,171 @@ and the EcoPathSet tail preserved, alias shared by all three profiles. New
 `shared_alias_site_state_tests` cover an 8 km active city opening a 128-side mixed region through
 the 2 km profile and the fail-closed no-2 km case. Live region-view acceptance of the fresh region
 is required from the Product Owner (no MCP session available in this pass).
+
+### Proportional claim-map plates for 4 km and 2 km cities in the 32 km Poznań region
+
+**Context.** The Product Owner reported on the Poznań Create Game / claim map that Swarzędz
+(4 km) drew the same green city plate as Suchy Las and Komorniki (2 km), while Poznań (8 km) was
+the largest; the 4x4 plate had to be twice the linear size (four times the area) of the 2x2 plate
+and proportional to the real footprints.
+
+**Root cause.** The 2026-12-22 `0.125` retail-fallback cutoff in
+`crates/simoder-d3d9/src/region_engine/map_icon_scale.rs` (`VANILLA_CITY_FOOTPRINT_FRACTION` /
+`simoderIconScaleNeeded`) treated every footprint at or below `0.125` as vanilla. In the 32 km
+Poznań region a 4 km city is exactly `4096/32768 = 0.125`, so Swarzędz and Luboń kept the retail
+`100x64` marker untouched and the 2 km cities (`0.0625`) fell below it and stayed at the same
+`100x64` size; only Poznań (`0.25`) scaled to `250x141`. The mod data and `mapGeometry` fractions
+were correct (`8/4/4/2/2 km` → `0.25/0.125/0.125/0.0625/0.0625`); the defect was host-only.
+
+**Fix.** Removed the `0.125` cutoff (`simoderIconScaleNeeded`,
+`VANILLA_CITY_FOOTPRINT_FRACTION`) and the claim overlay now sizes every custom-template marker
+with a positive width and height footprint in exact proportion to its real footprint:
+`round(mTargetWidth * widthFraction)` × `round(mTargetHeight * heightFraction)` on both axes. On
+the `1000x562` claim map target the 32 km region draws 8 km / 4 km / 2 km cities as `250x141` /
+`125x70` / `63x35` (4x4 = 2 × 2x2 linear; 8x8 is the largest); the same fractions scale to
+`320x180` / `160x90` / `80x45` when the effective target is the 1280x720 isometric template.
+Zero-footprint / non-positive-target markers and retail templates keep the retail `100x64`
+marker. The `map.png` 1280x720 claim-frame mapping, the invisible `mCityPlates` anchor boxes,
+clickable marker hit areas (the marker image rect, now following the proportional size and
+centred on the same anchors), Great Works `50x50` markers, the full-region alignment offset,
+custom-art variants, 45% idle / 88% hover opacity and selection zoom slices are unchanged. Docs
+updated: ADR-0004 (T8 2026-12-25 amendment, supersedes the positive-footprint part of the PO F1
+decision), `region-mods.md`, `region-authoring.md`.
+
+**Verification.** `cargo test -p simoder-d3d9 --lib --offline map_icon_scale`: 35 passed, 0
+failed (new `poznan_32km_claim_map_plates_are_proportional_for_8k_4x4_and_2x2_cities` and
+`claim_frame_1280x720_target_keeps_the_poznan_plates_proportional`; replaced
+`vanilla_or_smaller_footprints_stay_retail_and_do_not_hide_on_selection` with
+`small_footprints_scale_and_hide_their_zoom_slice_on_selection`). Full `simoder-d3d9 --lib`:
+904 passed, 5 ignored, 0 failed; `region_declarations` integration 11/11; `schema4_claim_map`
+(simoder-mods, claim-frame/mod-data mapping) 6/6. `cargo check -p simoder-d3d9 --target
+i686-pc-windows-msvc --offline`, `cargo doc -p simoder-d3d9 --no-deps --offline` with
+`RUSTDOCFLAGS=-D warnings` and
+`cargo fmt --check -p simoder-d3d9` pass. Offline before/after composites on the current
+`map.png` claim frame are in the ignored evidence directory; live Create Game / claim-map
+verification on the rebuilt DLL is required from the Product Owner (no MCP live session in this
+pass).
+ 
+ ### 3D region-view roads, ramps and rail restored for mixed-size regions (Poznań R8)
+ 
+diff --git a/docs/formats/region-mods.md b/docs/formats/region-mods.md
+--- a/docs/formats/region-mods.md
+++ b/docs/formats/region-mods.md
+@@ -1145,16 +1145,18 @@
+   in-memory claim-overlay city row. The claim overlay installs an ES5 adapter (`simoder-d3d9`
+   `region_engine::map_icon_scale`) in the launcher UI that wraps
+   `simcity.cMyGamesUIHandler.DrawRegionMap` and patches only map instances whose template name has
+-  a footprint row (`CreateCityIcon`). A marker whose width and height footprints are both at or
+-  below the vanilla `0.125` (a 2048 m city in a 16384 m region, or anything smaller) keeps the
+-  retail `100x64` marker untouched: retail art, full opacity, no hover or selection behaviour
+-  (PO decision for). Above `0.125` on either axis the marker is sized in exact proportion
+-  to its real footprint in the region on both axes: the target is
+  a footprint row (`CreateCityIcon`). Every marker with a **positive** width and height footprint
+  is sized in exact proportion to its real footprint in the region on both axes: the target is
+   `round(mTargetWidth * widthFraction)` by `round(mTargetHeight * heightFraction)`, with no
+-  retail anchor. An 8192 m city fills an 8192 m region (100%) and covers the whole `1000x562`
+-  region map; the same city in a 16384 m region (50%) is `500x281`, in a 32768 m region (25%)
+  retail anchor, floor or `0.125` cutoff (the 2026-12-22 `0.125` cutoff was removed on
+  2026-12-25: in a 32768 m region the 4096 m city fraction is exactly `0.125`, so the cutoff drew
+  the 4x4 Swarzędz/Luboń plates at the same retail `100x64` size as the 2x2 Suchy Las/Komorniki
+  plates). An 8192 m city fills an 8192 m region (100%) and covers the whole `1000x562` region
+  map; the same city in a 16384 m region (50%) is `500x281`, in a 32768 m region (25%)
+   `250x141`; a 4096 m city in an 8192 m region (50%) is `500x281`, in a 16384 m region (25%)
+-  `250x141`. Non-square cities/regions scale each axis independently (a mixed `0.125 x 0.5`
+  `250x141`, in a 32768 m region (12.5%) `125x70`; a 2048 m city in a 32768 m region (6.25%) is
+  `63x35` (so the 4x4 plate is twice the linear size of the 2x2 plate and the 8x8 plate is the
+  largest). Non-square cities/regions scale each axis independently (a mixed `0.125 x 0.5`
+   footprint is `125x281`). A zero footprint on either axis (or a non-positive effective target,
+   after the map target falls back to the 1280x720 isometric template) keeps the retail `100x64`
+   marker and skips custom art, opacity and selection behaviour.
+@@ -1194,8 +1196,9 @@
+   host artwork are dimmed; retail, abandoned, Great Works, mod-supplied and fallback markers keep
+   full opacity. When a custom-art marker's city is selected, the marker image is hidden
+   (`CUSTOM_ICON_SELECTED_OPACITY = 0.0`) and the selected city's `<template>_<uid>_Zoom` slice is
+-  enlarged to the marker's footprint target (8k 1000x562, 0.5 500x281, 0.25 250x141; the same
+-  aspect stretch as the marker) and centred on it (with the same full-region alignment
+  enlarged to the marker's footprint target (1.0 1000x562, 0.5 500x281, 0.25 250x141, 0.125
+  125x70, 0.0625 63x35; the same aspect stretch as the marker) and centred on it (with the same
+  full-region alignment
+   offset), so only the city isometric projection is visible; leaving the selection restores the
+   marker at idle opacity. Retail/fallback/mod/opt-out markers keep the retail 250x175 zoom slice
+   and are never hidden.
+diff --git a/docs/guides/region-authoring.md b/docs/guides/region-authoring.md
+--- a/docs/guides/region-authoring.md
+++ b/docs/guides/region-authoring.md
+@@ -329,10 +329,11 @@
+ (canonical metres up to 16 km, `16384 / regionExtent` downscale above); `postcard` keeps the
+ default missing-template URL. Artwork determines the visual
+ city plots/region diorama; custom-template city markers are scaled by the claim overlay to the
+-city's real footprint fraction (`city extent / region extent`): an 8 km city covers the whole
+-1000x562 region map in an 8 km region (100%), 500x281 in a 16 km region (50%) and 250x141 in a
+-32 km region (25%); a marker at or below 0.125 on both axes (2 km in 16 km or smaller) or with a
+-zero footprint on either axis keeps the retail 100x64 marker, while retail templates keep the
+city's real footprint fraction (`city extent / region extent`) on both axes: an 8 km city covers
+the whole 1000x562 region map in an 8 km region (100%), 500x281 in a 16 km region (50%) and
+250x141 in a 32 km region (25%); a 4 km city in a 32 km region (12.5%) is 125x70 and a 2 km city
+there (6.25%) is 63x35 (4 km in a 16 km region = 250x141); a marker with a zero footprint on
+either axis keeps the retail 100x64 marker, while retail templates keep the
+ fixed retail marker;
+ the claim-card Zoom crop is derived from `ui.isometricMap`, so author a 1280x720 isometric map
+ whose content spans the region extent for a faithful city preview.
+@@ -530,10 +531,11 @@
+ width fraction `city.widthMeters / region.widthMeters`, height fraction
+ `city.heightMeters / region.heightMeters` — and is written to the declaration JSON as
+ `mapGeometry.cities[].icon`; the same footprint scales the launcher region-map city marker to
+-`round(mTargetWidth * widthFraction)` x `round(mTargetHeight * heightFraction)` above the vanilla
+-0.125 footprint (an 8 km city in an 8 km region = 1000x562, in 16 km = 500x281, in 32 km =
+-250x141; a marker at or below 0.125 on both axes or with a zero footprint on either axis keeps
+-the retail 100x64 marker; a region-filling city aligns with the map frame; partial markers stay
+`round(mTargetWidth * widthFraction)` x `round(mTargetHeight * heightFraction)` for every positive
+footprint (an 8 km city in an 8 km region = 1000x562, in 16 km = 500x281, in 32 km = 250x141; a
+4 km city in a 16 km region = 250x141 and in a 32 km region = 125x70; a 2 km city in a 32 km
+region = 63x35; a marker with a zero footprint on either axis keeps the retail 100x64 marker; a
+region-filling city aligns with the map frame; partial markers stay
+ on the retail plate anchor; see
+ [Icon scaling](../formats/region-mods.md#region-map-geometry-and-icons-map)). Retail templates
+ are not resized. The retail
+
+### 128-side regional site-0 state restored after the engine's save (Poznań R8)
+
+**Context.** The engine's own save at the active larger city profile rewrites the regional site-0
+state (`<save_root>/<region>/0/state_file_*.egb`) at that profile's side (512 at 8 km) with **no
+units and no paths**. Fresh region 115 was synthesized and loaded with the retail 128-side layout
+(24 units, 1038 paths; `side=128->128`), and after the Product Owner's first city save the file was
+36 × `512` maps with `units=0, paths=0`; the next load therefore had no regional transport.
+
+**Fix.** The startup declaration pass now performs a fail-closed repair
+(`region_declaration_loader::repair_stale_region_site0_states` over
+`save_environments::repair_stale_site0_states`): for each declared region whose generated
+region-bootstrap overlay carries the retail `128`-side regional site-0 state with transport, a
+saved site-0 state at a larger side whose validated unit table and EcoPathSet are both empty is
+treated as stale and replaced atomically with the generated `128`-side state (the stale bytes are
+kept as `<name>.stale-site0.bak`; the replacement is re-read to confirm the `128` layout). A saved
+`128`-side state, a profile-side save that still carries transport (for example an older build's
+512-side state), retail, regions without a generated 128-side state and a `None` save root are
+untouched. The repair runs at startup and on every region-declaration refresh and logs
+`region-site0-repair outcome=restored|untouched region=<id> env=0x… state=<file> [backup=<file>]`.
+A stale region (including region 115) is recovered on the next launch without manual edits; older
+512-side saves with transport keep their layout and still need a fresh region for 128-side
+region-view transport.
+
+**Verification.** New `simoder-formats` `state_transport` probe unit tests (units/live paths,
+transport-less tail, truncated tail refused); `simoder-d3d9` `site0_repair` unit tests (stale 512
+empty restored + backup, 512 with transport kept, 128 kept, non-128/non-transport sources ignored,
+only the newest matching state repaired); new `schema4_region_loader` save-rewrite-reload round
+trip: fresh 128-side site-0 → engine 512-side empty rewrite → startup repair → 128-side layout and
+9 units/paths restored → 8 km active shared-alias read previews the 2 km profile → older 512-side
+state with transport is left untouched. Live acceptance of a fresh region across two sessions
+remains with the Product Owner (no MCP session in this pass).
+
+
+### Diagonal outside-portal spur edge-marker entry (Poznań routes, Komorniki)
+
+**Context.** The smoothed in-plot route network gives the 2 km Komorniki city a diagonal outside-to-inside portal spur: the portal sits 66 m west of the plot and the spur enters through the west border while its y coordinates stay inside the plot's y range. Region synthesis then failed closed with `regional EGB synthesis failed: city 0 has no road edge-marker placement: its portal road does not reach the city box border`.
+
+**Fix.** `box_entry` in `crates/simoder-mods/src/schema4/synthesis/road_network.rs` now performs a proper slab intersection: entry is the maximum of the per-axis lower crossings and exit the minimum of the upper crossings. The previous form took the minimum of every border crossing, so an axis that started inside the box could produce a negative time and reject a diagonal outside-to-inside spur. The axis-aligned outside-portal cases keep their existing entry.
+
+**Verification.** New unit test `box_entry_accepts_diagonal_spur_entering_one_axis_while_inside_the_other` (diagonal Komorniki case, horizontal entry, and a spur that misses the box); `road_network` tests 9/9 and a temporary plan run on the installed Poznań mod returns `PLAN OK` (no synthesis error). The fix is host-side and needs the rebuilt DLL with the current mod routes; live region load remains to be verified by the Product Owner.
 
 ## Unreleased — 0.4.0 (alpha)
 
@@ -3088,7 +3342,7 @@ route controller and the v12 revision. Evidence: ignored investigation evidence
   and one arithmetic helper (`LayerResolutions::layer_target_bytes`): `memory=` stays the existing
   **model floor** (assumes `controlMapRT2` shrink + one grass target; value and semantics unchanged)
   and the new `allocated=` is the **full 17-record RT set** adding `controlMapRT2` +
-  `grassXYColorRT`: `682.3 → 810.3 MiB` @8 km quality; full `202.6 / 810.3 / 2089.2 / 2089.2` vs
+  `grassXYColorRT`: `682.3 → 810.3 MiB` at 8 km quality; full `202.6 / 810.3 / 2089.2 / 2089.2` vs
   model `170.6 / 682.3 / 1577.2 / 1577.2` at 4/8/16/32 km. Record constants
   (`LAYER_CONTROL_COLOUR_TARGETS = 3`, `LAYER_GRASS_TARGETS = 2`, `LAYER_ROAD_TARGETS = 1`,
   `LAYER_DECAL_TARGETS = 2`, `controlMapDepth` when `has_depth_targets`, control/depth mips) live in

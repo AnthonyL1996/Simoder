@@ -62,14 +62,14 @@ D3D9 render thread (`win32_loader.rs` → `renderer_bridge::runtime::bootstrap`)
   refresh commit, so a failed authorization refresh is retried on the next tick. A mod enabled after
   bootstrap is discovered by the next refresh or watcher tick; the Luau mod-lifecycle pass also
   reconciles renderer authorization **before** loading newly enabled mods or unloading disabled
-  ones, so the host-built `api.renderer.select` in `onEnable` resolves the mod's own pack on that pass when no
-  other pack is active, and a disabled mod's pack is revoked before `onDisable` clears its
-  selection. The game-thread refresh is not serialized with watcher/hot-reload commits yet: while
-  another pack is active, a concurrent watcher commit can defer discovery past `onEnable`. The
-  mod's refresh-and-retry fallback can still select when no other owner holds the active pack;
-  otherwise the next watcher tick rediscovers the pack, but `onEnable` is not re-run until the mod
-  is re-enabled (deferred follow-up; the primary enable path has live evidence in the
-  audit).
+  ones, so the host-built `api.renderer.select` in `onEnable` resolves the mod's own pack on that
+  pass even when another pack is active, and a disabled mod's pack is revoked before `onDisable`
+  clears its selection. `authorization_tick` is serialized across the game/UI mod-sync lane and the
+  watcher thread via a dedicated lock (`AUTHORIZATION_LOCK`), performs a discovery-only catalogue
+  and root update without touching the active/pending selection or recompiling the active pack, and
+  re-verifies live roots before committing (retrying boundedly if roots change mid-scan) so a
+  concurrent watcher or Present swap cannot overwrite or drop freshly authorized packs before
+  `onEnable` selects them.
 - Bootstrap parses and validates manifests, paths, digests and limits, and loads the HLSL source
   bytes into memory. It does **not** compile HLSL; compilation happens on `select`, `reload`,
   `refresh`, `validate` and the automatic hot-reload poller, all off the render thread.
@@ -349,7 +349,8 @@ owner and keeps a Clear pending (retried at Present if its swap fails).
   `hotReloads` and `overrideSkips`, and `handleDetails` (`count`, `trackedPrograms`,
   `retainedBaselineBytes`, and up to 64 handle records without raw pointers; `bridgeOwned` is a
   per-handle field, not a top-level `handleDetails` field). `reloads`/`refreshes` count completed
-  swaps (and a completed refresh with no active pack), not rejected pending generations;
+  swaps plus completed discovery-only refreshes (manual refresh with no active pack and automatic
+  `authorization_tick` catalogue refreshes), not rejected pending generations;
   `presentOrdinal` follows the lock-free Present fast path, and `firstPresent` uses the same
   ordinal. An override is reported `active` only while the tracked current handle actually is an
   override with the target's compiled bytecode SHA-256.
@@ -370,12 +371,15 @@ owner and keeps a Clear pending (retried at Present if its swap fails).
   change compiles off-lock and stages a hot pending generation; the next Present swaps it. A
   compile/load error leaves the previous generation active and records `hot-reload-rejected`. If
   the active pack root disappears for two scans, a hot Clear is staged.
-- Manual `select`/`reload`/`refresh` take precedence. The hot-reload and automatic authorization
-  refresh commits are conditional under the lock: they are discarded/deferred when any pending
-  generation appeared (manual or automatic) or when the active generation token (id, owner, root,
-  generation) changed while compiling; automatic refresh also re-resolves/reconciles live roots
-  before committing. A deferred authorization refresh leaves `mod_roots` unadvanced so the next
-  watcher tick retries after the manual pending action applies. Known edges: a source edit made
+- Manual `select`/`reload`/`refresh` take precedence. Hot-reload commits are conditional under the
+  lock: they are discarded/deferred when any pending generation appeared (manual or automatic) or
+  when the active generation token (id, owner, root, generation) changed while compiling.
+  Automatic authorization discovery (`authorization_tick`) is serialized across the watcher and
+  game/UI lanes, updates only the pack catalogue and committed `mod_roots` without recompiling the
+  active pack or disturbing pending generations, and re-resolves/reconciles live roots before
+  committing (retrying boundedly if roots changed mid-scan; a stale snapshot is never committed).
+  Manual `refresh` also re-checks live authorization at commit so a mid-compile root change cannot
+  overwrite newer discovered packs or stage a revoked pack. Known edges: a source edit made
   before the first baseline scan is treated as baseline (no reload until a later change); a manual
   reload of unchanged content can be followed by one no-op hot reload (generation increments, no
   handle churn); if the active pack changed identity before the watcher's first scan, the current
@@ -436,16 +440,17 @@ selected pack the bridge is retail (`bootstrapped` may be true while `activePack
 | --- | --- |
 | `select(packId)` | Compiles/caches the already-loaded in-memory pack source (it does **not** re-read disk; use `reload`/`refresh` after editing a pack) and stages a new pending generation for the next Present. `select(null)` stages a pending Clear. Mod-owned packs are owner-bound in the bridge API; host tools act as host/admin. |
 | `reload` | Re-reads the active pack root from disk, rebuilds using the cache and stages it; an invalid edit or unauthorized owner leaves the previous generation active. |
-| `refresh` | Re-resolves live mod authorization, rediscovers packs from standalone plus authorized mod roots, invalidates the active pack's cache and recompiles it; an invalid active pack or compile error leaves the previous generation active. If the active pack disappeared, a pending Clear is staged. Manual refresh commits roots/packs and replaces pending state; the automatic watcher refresh defers to a manual pending generation and checks the active token. The active selection stays bound to its owner/root (a same-id pack from another root does not silently replace it). |
+| `refresh` | Re-resolves live mod authorization, rediscovers packs from standalone plus authorized mod roots, invalidates the active pack's cache and recompiles it; an invalid active pack or compile error leaves the previous generation active. If the active pack disappeared, a pending Clear is staged. Manual refresh stages the rebuilt pack and updates roots/packs when live roots still match at commit (stale root snapshots never overwrite newer discoveries, and mid-compile revocations fail closed). Automatic `authorization_tick` updates only discovery/roots without recompiling the active pack. The active selection stays bound to its owner/root (a same-id pack from another root does not silently replace it). |
 | `validate` | Re-reads and compiles one discovered pack without activating it; returns compiled target summaries or a concrete failure. Annotated mutating (idempotent, non-destructive) because it writes the shader cache and records failures in the error ring. |
 
 Compilation, pack I/O, cache I/O, live authorization resolution and validation/build work run
 outside the core lock; only job preparation and the short commit take the lock, so a slow HLSL
 compile never blocks shader creation or frames on the render thread. The calling lane waits for
-its own compile: a `select`/`reload`/`refresh` call on the game/UI lane, including the authorization
-reconciliation before mod enable/disable, compiles there. With no active pack that reconciliation
-is discovery-only; a live-root change while another pack is active may recompile that pack on the
-calling lane (deferred optimization; see the audit). A generation is immutable (`Arc<Generation>`), and
+its own compile on manual `select`/`reload`/`refresh`; automatic authorization reconciliation
+(`authorization_tick`, on both the game/UI mod-sync lane and the watcher thread) is
+discovery-only and never invalidates or recompiles an already-active pack on the calling lane
+(on-disk edits to the active pack remain handled off-frame by the watcher's hot-reload path). A
+generation is immutable (`Arc<Generation>`), and
 a new generation increments the monotonic generation number when committed as pending. The
 previously active generation remains visible in `activePack` until the Present swap succeeds, or
 until authorization revocation drops it immediately (see below).
@@ -617,12 +622,13 @@ owner `simoder.renderer`, that mod ID is reserved and rejected by mod manifest v
 
 ## Verification status
 
-- `cargo test -p simoder-d3d9 --lib --offline` (**583 passed / 2 ignored**) covers the pure host
+- `cargo test -p simoder-d3d9 --lib --offline` covers the pure host
   paths (manifest/pack/path/digest/limits, shared payloads, cache hit/tamper/refresh/
   intermediate-component checks, baseline/input matching, failed-target retry, reload/refresh
   fail-closed behaviour, live mod authorization revocation/enable, off-lock validation jobs,
   derived catalogue override status, sanitized rejection reasons, ledger/catalogue bounds,
-  pending/Present swap/rollback/reset and tool registration) plus host-built `api.renderer`/host
+  pending/Present swap/rollback/reset, tool registration and the S-01/S-03 authorization
+  serialization and discovery-only regressions) plus host-built `api.renderer`/host
   `renderer` Lua tests with a fake compiler and seeded cache. The A137-C recovery regressions cover
   off-lock hot-reload live-root resolution, immediate revocation/clear retry after injected
   create/alias/plan failures, reconcile with unchanged roots, ledger-full and baseline-exhausted
@@ -679,9 +685,8 @@ The following are deliberately outside Phase A+B+C+D and are **not** provided by
   and there is no precomputed offline role catalogue shipped with the DLL.
 - **Automatic discovery of newly added packs outside the watcher tick; hot-reload rename handling.**
   The watcher polls the active pack root and live mod authorization every 750 ms; adding a pack to
-  a standalone root is picked up by `refresh` (or by a refresh triggered by an authorization change
-  tick), not by hot reload. `SetPixelShader`/`SetVertexShader` alias lookup is a bounded linear scan; a very
-  large historical handle set increases per-Set cost. Per-creation SHA-256/FNV hashing remains
+  a standalone root is picked up by `refresh` (or by a discovery pass triggered by an authorization
+  change tick), not by hot reload. Per-creation SHA-256/FNV hashing remains
   unmeasured against real city-load traces.
 - **Live acceptance evidence.** Real D3DX9 compilation in-game, live MCP tool listing/invocation,
   visible pack effect, failed-pack fallback and hot-reload behaviour still require the runtime

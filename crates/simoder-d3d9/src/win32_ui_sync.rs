@@ -1383,6 +1383,7 @@ pub(crate) fn publish_load_dispatch_city_scope(
     let decision = decide_city_environment(saved, declared);
     report_environment_mismatch(decision, Some(region_id), Some(city_uid));
     let registry = global_region_registry();
+    registry.set_city_view_active(false);
     let scope_before = registry.active_city_scope_profile();
     let adoption = adopt_load_dispatch_decision(registry, decision);
     let scope_after = registry.active_city_scope_profile();
@@ -1742,11 +1743,28 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
             .take()
             .and_then(|request| build_game_css_raw(&request));
         let claim_overlay = claim_overlay_payload();
+        let pending_chords = crate::win32_window_dispatch::take_pending_keybinds();
+        if !pending_chords.is_empty() {
+            let keybinds = runtime.list_keybinds();
+            let base_guard = base_host_slot().lock();
+            if let Some(base) = base_guard.as_ref() {
+                for chord in &pending_chords {
+                    for kb in &keybinds {
+                        if let Some(bound) = kb.bound_chord.as_deref()
+                            && bound.eq_ignore_ascii_case(chord)
+                        {
+                            let _ = base.dispatch_keybind(&kb.mod_id, &kb.action_id);
+                        }
+                    }
+                }
+            }
+        }
+        let ui_actions = runtime.ui_actions();
         let Ok(packet) = build_sync_packet_raw(
             revision,
             reload_gen,
             &patches,
-            runtime.ui_actions(),
+            ui_actions,
             game_css_raw_owned.as_ref(),
             Some(&game_layouts_raw),
             claim_overlay.as_deref(),
@@ -1796,6 +1814,7 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
                         sync_raw_resources_on_game_thread();
                     }
                     if next_city != runtime.active_city_uid() {
+                        global_region_registry().set_city_view_active(false);
                         // A new city starts from the retail path: its own environment is adopted
                         // below, in this same tick, from its saved state or declared template. A
                         // previous city's scope must not survive into a different city.
@@ -1872,6 +1891,11 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
                         .is_some_and(|obs| *obs != prev_obs);
                     if let Some(obs) = reply.observation {
                         let cur_phase = &obs.phase;
+                        let in_city_view = matches!(
+                            crate::ui_patch_host::classify_ui_view_phase(cur_phase),
+                            crate::ui_patch_host::UiViewPhase::CityView
+                        );
+                        global_region_registry().set_city_view_active(in_city_view);
                         let mut last_view = LAST_DEV_UI_VIEW
                             .get_or_init(|| Mutex::new((0, String::new())))
                             .lock();

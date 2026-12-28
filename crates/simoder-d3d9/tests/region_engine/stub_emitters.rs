@@ -8,23 +8,31 @@ use super::*;
 fn x86_stub_emitters_produce_balanced_eflags_and_exact_rel8_jumps() {
     let mut eco = Vec::new();
     emit_ecogame_grid_stub(&mut eco, 0x1122_3344, GATE);
-    // pushfd ; push eax ; mov eax,[esi+3D4h] ; mov [city_env],eax ; mov byte [known],1
+    // pushfd ; push eax ; mov eax,[esi+3D4h] ; mov [instance_observed_environment],eax
     assert_eq!(
         &eco[..9],
         &[0x9C, 0x50, 0x8B, 0x86, 0xD4, 0x03, 0x00, 0x00, 0xA3]
     );
-    assert_eq!(&eco[9..13], &GATE.city_environment.to_le_bytes());
-    assert_eq!(&eco[13..15], &[0xC6, 0x05]);
-    assert_eq!(&eco[15..19], &GATE.city_environment_known.to_le_bytes());
-    assert_eq!(eco[19], 0x01);
+    assert_eq!(
+        &eco[9..13],
+        &GATE.instance_observed_environment.to_le_bytes()
+    );
+    assert!(
+        !eco.windows(4)
+            .any(|window| window == GATE.city_environment.to_le_bytes()),
+        "grid stub must not write global city_environment directly"
+    );
     // pushad ; call dword ptr [state_environment_adopter] ; popad
-    assert_eq!(eco[20], 0x60);
-    assert_eq!(&eco[21..23], &[0xFF, 0x15]);
-    assert_eq!(&eco[23..27], &GATE.state_environment_adopter.to_le_bytes());
-    assert_eq!(eco[27], 0x61);
-    assert_eq!(&eco[28..30], &[0x80, 0x3D]);
-    assert_eq!(&eco[35..37], &[0x0F, 0x84]); // je vanilla (rel32)
-    let eco_vanilla = 41 + i32::from_le_bytes([eco[37], eco[38], eco[39], eco[40]]) as usize;
+    assert_eq!(eco[13], 0x60);
+    assert_eq!(&eco[14..16], &[0xFF, 0x15]);
+    assert_eq!(&eco[16..20], &GATE.state_environment_adopter.to_le_bytes());
+    assert_eq!(eco[20], 0x61);
+    // cmp byte ptr [instance_accepted], 0 ; je vanilla (rel32)
+    assert_eq!(&eco[21..23], &[0x80, 0x3D]);
+    assert_eq!(&eco[23..27], &GATE.instance_accepted.to_le_bytes());
+    assert_eq!(eco[27], 0x00);
+    assert_eq!(&eco[28..30], &[0x0F, 0x84]); // je vanilla (rel32)
+    let eco_vanilla = 34 + i32::from_le_bytes([eco[30], eco[31], eco[32], eco[33]]) as usize;
     assert_eq!(&eco[eco_vanilla..eco_vanilla + 2], &[0x58, 0x9D]); // pop eax ; popfd
     assert_eq!(
         &eco[eco_vanilla + 2..eco_vanilla + 12],
@@ -39,7 +47,7 @@ fn x86_stub_emitters_produce_balanced_eflags_and_exact_rel8_jumps() {
         &eco[eco.len() - 8..],
         &[0x66, 0x0F, 0xD6, 0x86, 0x4C, 0x04, 0x00, 0x00]
     );
-    assert_eq!(eco.len(), 130);
+    assert_eq!(eco.len(), 73);
 
     let mut f0 = Vec::new();
     emit_f0_shift_stub(&mut f0, 0xDEAD_BEEF, GATE);

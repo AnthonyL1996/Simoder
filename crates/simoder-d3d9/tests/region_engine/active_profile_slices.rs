@@ -191,6 +191,11 @@ fn the_installed_batch_is_44_text_patches_and_no_retail_data_cell() {
     const MID_FUNCTION_STUBS: &[RegionSeam] = &[
         RegionSeam::EcoGameGrid,
         RegionSeam::EcoGameBounds,
+        RegionSeam::CrubeBasePlayArea,
+        RegionSeam::SetSelectedKeepBaseBorder,
+        RegionSeam::SetSelectedSkipChildBorder,
+        RegionSeam::RolloverKeepBaseBorder,
+        RegionSeam::RolloverSkipChildBorder,
         RegionSeam::TerrainPhysicsFace,
         RegionSeam::CollisionAddTerrain,
         RegionSeam::BuildMapBlockingF0Reader,
@@ -211,12 +216,16 @@ fn the_installed_batch_is_44_text_patches_and_no_retail_data_cell() {
         RegionSeam::TerrainRegionGridScale,
         RegionSeam::TerrainForestTopDownTextures,
         RegionSeam::TerrainPageUpdate,
+        RegionSeam::TextureManagerCreate,
+        RegionSeam::UpdateHeightMapRel,
+        RegionSeam::UpdateHeightMapAbs,
+        RegionSeam::EndRegionLoad,
     ];
 
     /// The single IAT pointer slot: `d3dx9_43!D3DXCompileShader` (seam 29).
     const IAT_SLOT_SEAMS: &[RegionSeam] = &[RegionSeam::D3dxCompileShaderIat];
 
-    assert_eq!(PATCHED_SEAMS.len(), 44, "installed bootstrap batch");
+    assert_eq!(PATCHED_SEAMS.len(), 53, "installed bootstrap batch");
     let detours = PATCHED_SEAMS
         .iter()
         .filter(|seam| seam.is_procedure_entry())
@@ -235,7 +244,7 @@ fn the_installed_batch_is_44_text_patches_and_no_retail_data_cell() {
         .count();
     assert_eq!(
         (detours, stubs, imm32, slots),
-        (10, 22, 11, 1),
+        (10, 31, 11, 1),
         "mechanism split"
     );
     assert_eq!(

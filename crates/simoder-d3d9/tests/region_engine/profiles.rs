@@ -332,7 +332,7 @@ fn seam_resolver_fails_closed_on_unknown_build_and_verifies_retail_prefixes() {
     assert!(ResolvedRegionSeams::resolve_retail("0000", &view).is_err());
     let resolved = ResolvedRegionSeams::resolve_retail(RETAIL_SIMCITY_EXE_SHA256, &view).unwrap();
     assert_eq!(resolved.len(), RegionSeam::VARIANTS.len());
-    assert_eq!(resolved.len(), 51, "51 verified seams");
+    assert_eq!(resolved.len(), 62, "62 verified seams");
     assert_eq!(
         resolved.va(RegionSeam::TerrainHeightRtSide),
         Some(0x0040_0000 + 0x0080_8946),

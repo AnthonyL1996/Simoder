@@ -72,6 +72,42 @@ pub const MAX_CONTROL_MAP_METERS_PER_PIXEL: u32 = 8;
 /// Largest control-map side the D3D9 device can hold (`MaxTextureWidth` = `8192`).
 pub const MAX_CONTROL_MAP_SIDE: u32 = 8192;
 
+/// Layer streaming execution mode for the D3D9 chunk renderer (`renderer.layerStreaming`).
+///
+/// Defaults to [`Self::Static`] until live A/B frame-time, load-time, and VRAM benchmarks verify
+/// [`Self::Chunked`] on large regions (e.g., 32 km Poznań). Any invalid value is rejected cleanly
+/// at config validation time rather than guessed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case", ascii_case_insensitive)]
+pub enum LayerStreamingMode {
+    /// Keep the established static full-surface render path (default safe baseline).
+    #[default]
+    Static,
+    /// Enable per-chunk dual-ring layer streaming telemetry and residency scheduling.
+    Chunked,
+}
+
+impl LayerStreamingMode {
+    /// Stable kebab-case identifier used in `config.toon` and logs.
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
 /// Hardware quality preset for the 100% chunk-based D3D9 renderer.
 #[derive(
     Debug,
@@ -131,6 +167,7 @@ impl RendererPreset {
         match self {
             Self::Low => ResolvedRendererConfig {
                 chunked_rendering,
+                layer_streaming: LayerStreamingMode::Static,
                 preset: self,
                 render_distance_chunks: 5,
                 near_ring_chunks: 2,
@@ -140,10 +177,11 @@ impl RendererPreset {
                 vram_budget_mib: 64,
                 chunks_per_frame_budget: 2,
                 near_decal_high_res: false,
-                control_map_meters_per_pixel: DEFAULT_CONTROL_MAP_METERS_PER_PIXEL,
+                control_map_meters_per_pixel: 4,
             },
             Self::Balanced | Self::Custom => ResolvedRendererConfig {
                 chunked_rendering,
+                layer_streaming: LayerStreamingMode::Static,
                 preset: self,
                 render_distance_chunks: 8,
                 near_ring_chunks: 4,
@@ -157,6 +195,7 @@ impl RendererPreset {
             },
             Self::High => ResolvedRendererConfig {
                 chunked_rendering,
+                layer_streaming: LayerStreamingMode::Static,
                 preset: self,
                 render_distance_chunks: 12,
                 near_ring_chunks: 5,
@@ -170,6 +209,7 @@ impl RendererPreset {
             },
             Self::Ultra => ResolvedRendererConfig {
                 chunked_rendering,
+                layer_streaming: LayerStreamingMode::Static,
                 preset: self,
                 render_distance_chunks: 16,
                 near_ring_chunks: 6,
@@ -229,6 +269,9 @@ pub struct RendererConfig {
     /// Master switch for the unified 100% chunk-based D3D9 renderer (default `true`).
     #[serde(alias = "chunked_rendering")]
     pub chunked_rendering: bool,
+    /// Per-chunk layer streaming mode (`static` default baseline, or `chunked`).
+    #[serde(alias = "layer_streaming")]
+    pub layer_streaming: LayerStreamingMode,
     /// Active quality preset (`low`, `balanced`, `high`, `ultra`, or `custom`).
     pub preset: RendererPreset,
     /// Advanced override (`preset: custom`): active radius around camera in `256 m` chunks (`4..=24`).
@@ -282,6 +325,7 @@ impl Default for RendererConfig {
     fn default() -> Self {
         Self {
             chunked_rendering: true,
+            layer_streaming: LayerStreamingMode::Static,
             preset: RendererPreset::Balanced,
             render_distance_chunks: None,
             near_ring_chunks: None,
@@ -301,6 +345,8 @@ impl Default for RendererConfig {
 pub struct ResolvedRendererConfig {
     /// Whether the unified 100% chunk-based D3D9 renderer is active.
     pub chunked_rendering: bool,
+    /// Active per-chunk layer streaming mode (`static` or `chunked`).
+    pub layer_streaming: LayerStreamingMode,
     /// Preset that produced this resolved configuration.
     pub preset: RendererPreset,
     /// Active chunk streaming radius around the camera (`4..=24` chunks of `256 m`).
@@ -430,6 +476,7 @@ impl RendererConfig {
         }
 
         let mut resolved = self.preset.baseline(self.chunked_rendering);
+        resolved.layer_streaming = self.layer_streaming;
         // Global quality setting: applied with every preset (Vanilla and custom cities alike),
         // unlike the `custom`-preset-only advanced overrides below.
         if let Some(mpp) = self.control_map_meters_per_pixel {
@@ -487,6 +534,8 @@ impl RendererConfig {
 pub(crate) const CONFIG_RENDERER_KEYS: &[&str] = &[
     "chunkedRendering",
     "chunked_rendering",
+    "layerStreaming",
+    "layer_streaming",
     "preset",
     "renderDistanceChunks",
     "render_distance_chunks",
@@ -569,6 +618,7 @@ mod tests {
             chunks_per_frame_budget: Some(6),
             near_decal_high_res: Some(true),
             chunked_rendering: true,
+            layer_streaming: LayerStreamingMode::Static,
             control_map_meters_per_pixel: None,
         };
         let resolved = cfg.resolve().expect("custom preset must resolve");
@@ -632,6 +682,16 @@ mod tests {
 
     #[test]
     fn control_map_density_defaults_to_vanilla_and_overrides_every_preset() {
+        // Low preset cuts control-map VRAM 4x by defaulting to 4 m/px (2048 px at 8 km).
+        let low = RendererConfig {
+            preset: RendererPreset::Low,
+            ..RendererConfig::default()
+        }
+        .resolve()
+        .unwrap();
+        assert_eq!(low.control_map_meters_per_pixel, 4);
+        assert_eq!(low.control_map_side(8192), 2048);
+
         // Default: retail Vanilla anchor (2 m/px) — 1024 px at 2 km, 4096 px at 8 km.
         let default = RendererConfig::default().resolve().unwrap();
         assert_eq!(default.control_map_meters_per_pixel, 2);

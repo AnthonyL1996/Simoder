@@ -156,17 +156,6 @@ impl BridgeCore {
         self.pending.is_some()
     }
 
-    /// Whether a manual (tool/Base) pending generation exists; automatic actions defer to it.
-    pub(crate) fn has_manual_pending(&self) -> bool {
-        matches!(
-            self.pending,
-            Some(PendingGeneration {
-                origin: PendingOrigin::Manual,
-                ..
-            })
-        )
-    }
-
     /// Identity of the currently active generation, if any.
     pub(crate) fn active_token(&self) -> Option<ActiveToken> {
         self.active.as_ref().map(|active| ActiveToken {
@@ -271,27 +260,112 @@ impl BridgeCore {
         true
     }
 
-    /// Commit an automatic authorization refresh only if no manual pending generation exists and
-    /// the active generation is still the one the refresh started from. Updates to packs/roots are
-    /// deferred together with the plan when a manual pending exists, so the next watcher tick can
-    /// retry after that manual action applies. Returns `false` when discarded.
-    pub(crate) fn commit_authorization_refresh(
+    /// Commit a discovery-only automatic authorization refresh when its discovered roots still
+    /// match `live_after`.
+    ///
+    /// Only `PacksOnly { clear_active: false, mod_roots: Some(..) }` plans are accepted, updating
+    /// the pack catalogue and committed roots without touching `active` or `pending` (so
+    /// concurrent hot-reload/Present swaps or manual pending selections never defer discovery, and
+    /// any selection-changing or rootless plan is rejected fail-closed). Returns `false` when
+    /// discarded.
+    pub(crate) fn commit_authorization_discovery(
         &mut self,
         executed: ExecutedPlan,
-        expected_active: &Option<ActiveToken>,
+        live_after: &[(String, PathBuf)],
     ) -> bool {
-        if self.has_manual_pending() || &self.active_token() != expected_active {
+        let ExecutedPlan::PacksOnly {
+            clear_active: false,
+            mod_roots: Some(ref roots),
+            ..
+        } = executed
+        else {
             return false;
-        }
-        if matches!(
-            self.pending.as_ref().map(|pending| &pending.target),
-            Some(PendingTarget::Clear)
-        ) && matches!(&executed, ExecutedPlan::Active { .. })
-        {
+        };
+        if roots.as_slice() != live_after {
             return false;
         }
         let _ = self.commit_executed_with(executed, PendingOrigin::Authorization);
         true
+    }
+
+    /// Commit a manual refresh while guarding against authorization changes that occurred during
+    /// off-lock discovery/compilation.
+    ///
+    /// If the compiled active pack lost authorization before commit, this fails closed without
+    /// staging it. If live roots changed mid-refresh, stale discovered `packs`/`mod_roots` are not
+    /// allowed to overwrite newer catalogue state so a subsequent authorization tick discovers the
+    /// latest roots.
+    pub(crate) fn commit_manual_refresh(
+        &mut self,
+        executed: ExecutedPlan,
+        live_after: &[(String, PathBuf)],
+    ) -> Result<Value, String> {
+        match executed {
+            ExecutedPlan::Active {
+                action,
+                pack,
+                generation,
+                packs,
+                mod_roots,
+            } => {
+                if !super::authorization::pack_root_authorized(
+                    pack.owner.as_deref(),
+                    &pack.root,
+                    live_after,
+                ) {
+                    let error = format!(
+                        "pack '{}' is not authorized: owning mod is not enabled with renderer.shader",
+                        pack.id
+                    );
+                    self.record_error(&format!("refresh-rejected: {error}"));
+                    return Err(error);
+                }
+                let roots_current = mod_roots
+                    .as_deref()
+                    .is_none_or(|roots| roots == live_after);
+                let (packs, mod_roots) = if roots_current {
+                    (packs, mod_roots)
+                } else {
+                    (None, None)
+                };
+                self.commit_executed_with(
+                    ExecutedPlan::Active {
+                        action,
+                        pack,
+                        generation,
+                        packs,
+                        mod_roots,
+                    },
+                    PendingOrigin::Manual,
+                )
+            }
+            ExecutedPlan::PacksOnly {
+                action,
+                packs,
+                clear_active,
+                mod_roots,
+            } => {
+                let roots_current = mod_roots
+                    .as_deref()
+                    .is_none_or(|roots| roots == live_after);
+                if roots_current {
+                    self.commit_executed_with(
+                        ExecutedPlan::PacksOnly {
+                            action,
+                            packs,
+                            clear_active,
+                            mod_roots,
+                        },
+                        PendingOrigin::Manual,
+                    )
+                } else if clear_active {
+                    self.commit_executed_with(ExecutedPlan::Clear, PendingOrigin::Manual)
+                } else {
+                    Ok(self.status_json())
+                }
+            }
+            other => self.commit_executed_with(other, PendingOrigin::Manual),
+        }
     }
 
     fn commit_executed_with(
@@ -410,11 +484,14 @@ impl BridgeCore {
                     emit_bridge_log(
                         LogLevel::Info,
                         &format!(
-                            "BRIDGE {action} packs={} active={} pending=none",
+                            "BRIDGE {action} packs={} active={} pending={}",
                             self.packs.len(),
                             self.active
                                 .as_ref()
-                                .map_or("none", |active| active.id.as_str())
+                                .map_or("none", |active| active.id.as_str()),
+                            self.pending
+                                .as_ref()
+                                .map_or("none", |pending| pending.action)
                         ),
                     );
                 }

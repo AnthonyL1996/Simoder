@@ -35,6 +35,7 @@
 //! | `highway` (default) | `017A430A` | `highway_ground` / 9 |
 //! | `connector` (legacy alias) | `017A430A` | no distinct entry; encodes as `highway` |
 //! | `bridge` | `4CB8F48E` | `highway_bridge` / 2 |
+//! | `ave-suspension-bridge` | `9C83A35F` | `ave_suspension_bridge` (`High Density Ave. Suspension Br.`, `SimCity_Game` `40E1C400:9C83A35F`) |
 //! | `ramp` | `5203387D` | `connector_ramp` / 4 |
 //! | `access` | `173E62C1` | `access_piece` / 8 |
 //! | `stub` | `7BCA0112` | `connection_stub_128m` / 3 |

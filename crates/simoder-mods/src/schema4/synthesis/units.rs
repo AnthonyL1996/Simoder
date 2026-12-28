@@ -59,6 +59,16 @@ pub const SITE_UID_BIN_KEY: u32 = 0x29BF_E583;
 pub const REGION_UNIT_MAP_HALF: f32 = 1024.0;
 /// Map-coordinate half extent used by 8 km city-state unit records (`4096` m; shipped donor).
 pub const CITY_UNIT_MAP_HALF: f32 = 4096.0;
+/// Half extent (metres) of the native retail 2 km region-view plot box.
+///
+/// The native region view (`SC::cToolRegion::CreateRegionUnitBorderEffects`, guest
+/// `0x100b905c0`) builds every region unit's plot border and `mRegionUnitBounds` pick box from
+/// the region EcoGame's retail `2048 m` `PlayArea` (half extent `1024 m`), transformed by the
+/// unit's world transform. The plot anchor's uniform scale therefore multiplies that box: a city
+/// of extent `E` carries `scale = E / 2048` on its `0x8C9C3F0F` anchor so the drawn/clickable
+/// region-view plot covers the real footprint instead of the retail 2 km square. A `2 km` city
+/// keeps scale `1.0` and its retail flags (byte-identical anchor record).
+pub const REGION_PLOT_BASE_HALF_METERS: f32 = 1024.0;
 /// Unit flag: scale field present.
 pub const UNIT_FLAG_SCALE: u16 = 0x0001;
 /// Unit flag: rotation matrix present.
@@ -412,6 +422,30 @@ impl UnitRecord {
         let [map_x, map_y] = map_xy(position, map_half);
         self.map_x = map_x;
         self.map_y = map_y;
+    }
+
+    /// Apply the city's region-view plot scale to a plot-anchor unit record (`0x8C9C3F0F`).
+    ///
+    /// The native region-view plot border/hover/pick box is the region EcoGame's retail `2 km`
+    /// `PlayArea` transformed by the anchor's world transform, so the anchor's uniform scale carries
+    /// the city's real footprint over that base: `max(box_half_x, box_half_y) / 1024` (`2 km` 1.0,
+    /// `4 km` 2.0, `8 km` 4.0, `32 km` 16.0). A `2 km` footprint leaves the record untouched
+    /// (scale `1.0`, retail flags); larger footprints set [`UNIT_FLAG_SCALE`] and the scale field.
+    /// Non-finite or non-positive half extents leave the record unchanged.
+    pub fn apply_region_plot_scale(&mut self, box_half_meters: [f32; 2]) {
+        let [half_x, half_y] = box_half_meters;
+        if !(half_x.is_finite() && half_y.is_finite()) {
+            return;
+        }
+        let half = half_x.abs().max(half_y.abs());
+        if !(half > 0.0) {
+            return;
+        }
+        let scale = half / REGION_PLOT_BASE_HALF_METERS;
+        if (scale - 1.0).abs() > 1e-4 {
+            self.scale = scale;
+            self.flags |= UNIT_FLAG_SCALE;
+        }
     }
 
     /// Read the site uid from the `0x29BFE583` bin, if present and non-negative.

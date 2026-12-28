@@ -56,6 +56,7 @@ pub(super) fn prepare_gate_addresses(
     STATE_ENVIRONMENT_ADOPTER_SLOT.store(adopter_thunk, Ordering::Release);
     INSTANCE_GATE_REJECT_LOG_SLOT.store(instance_reject_thunk, Ordering::Release);
     CITY_GATE_REJECT_LOG_SLOT.store(city_reject_thunk, Ordering::Release);
+    let instance_scalars = registry.instance_scalars();
     Ok(GateAddresses {
         state_environment_adopter: state_environment_adopter_slot(),
         custom_active: (&raw const *registry.custom_active_flag()) as usize as u32,
@@ -64,6 +65,9 @@ pub(super) fn prepare_gate_addresses(
         city_environment: (&raw const scalars.city_environment) as usize as u32,
         city_environment_known: (&raw const scalars.city_environment_known) as usize as u32,
         render_alias_environment: (&raw const scalars.render_alias_environment) as usize as u32,
+        instance_observed_environment: (&raw const instance_scalars.observed_environment) as usize
+            as u32,
+        instance_accepted: (&raw const instance_scalars.accepted) as usize as u32,
         instance_reject_log: instance_gate_reject_log_slot(),
         city_reject_log: city_gate_reject_log_slot(),
     })

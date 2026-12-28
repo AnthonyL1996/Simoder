@@ -31,9 +31,9 @@
 //! other-city trade links + boat/air proxies (option `trade_links`), and explicit `0x22DD0345`
 //! edge-marker units at the caller-supplied city-local placements.
 //!
-//! `UnitOptions::minimal()` is the tier the cargo plan and mount emit: `plan.rs::regional_egb_for`
-//! hardcodes it. `UnitOptions::full()` (Tier R2 pair markers + Tier C2 other-city links) is a
-//! library / offline-verifier tier only; no plan or mount setting selects it today.
+//! `UnitOptions::full()` (Tier R2 pair markers + Tier C2 other-city links) is the tier
+//! `plan.rs::regional_egb_for` emits. `UnitOptions::minimal()` remains available for compact
+//! offline tests and baselines.
 //!
 //! # Determinism, UIDs and slots
 //!
@@ -259,6 +259,13 @@ pub struct CityUnitInputs<'a> {
     pub portal_position: [f32; 3],
     /// Outward-tangent portal rotation from `RoadNetwork::portal_rotation`.
     pub portal_rotation: [f32; 9],
+    /// Optional city-local rail portal `(position, rotation)` from
+    /// `RoadNetwork::rail_portal_placement` when `[[rail]]` intersects this city box.
+    pub rail_portal: Option<([f32; 3], [f32; 9])>,
+    /// City-local interchange markers (`0x30360939`) `(position, rotation)` from
+    /// `RoadNetwork::interchange_marker_placements` for every Vanilla `3 × stub` T-prefab
+    /// serving this city.
+    pub interchange_markers: &'a [([f32; 3], [f32; 9])],
     /// City-local edge-marker placements from `RoadNetwork::edge_marker`.
     pub edge_markers: &'a [EdgeMarkerLocal],
     /// Unit tier options.
@@ -389,7 +396,6 @@ pub fn trade_link_unit_id(
     if target_index == trade_partner_index(city_index, city_components) {
         return TRADE_LINK_PARTNER_ID;
     }
-    let count = city_components.len();
     let mut labels: Vec<usize> = city_components.to_vec();
     labels.sort_unstable();
     labels.dedup();
@@ -423,16 +429,8 @@ pub fn trade_link_unit_id(
             other_rank_id
         };
     }
-    let partner = trade_partner_index(city_index, city_components);
-    let others: Vec<usize> = (0..count)
-        .filter(|&index| {
-            index != city_index && index != partner && !is_isolated_city(index, city_components)
-        })
-        .collect();
-    let position = others
-        .iter()
-        .position(|&index| index == target_index)
-        .unwrap_or(0);
+    let xor = city_index ^ target_index;
+    let position = xor.saturating_sub(1);
     TRADE_LINK_FALLBACK_IDS[position % TRADE_LINK_FALLBACK_IDS.len()]
 }
 
@@ -570,7 +568,10 @@ fn allocate_uids(units: &mut [UnitRecord]) -> Result<UnitTable, UnitPlanError> {
 ///
 /// Slot order: one plot anchor `0x8C9C3F0F` per city in binding order (uid = city uid, position
 /// `[x, y, anchor_z]`, identity rotation, flags 14, ctrl `[0, 0, 0xFFFFFFFF, 0]`, the 22 bins from
-/// `anchor_bins` with `0xEAFB3FE5 = 0`), then for each Great Work in binding order
+/// `anchor_bins` with `0xEAFB3FE5 = 0`; a city larger than the retail 2 km plot base carries its
+/// region-view plot scale `max(box_half_x, box_half_y) / 1024` as the anchor's uniform scale with
+/// `UNIT_FLAG_SCALE` set, while 2 km anchors keep flags 14 and scale 1.0 so their bytes stay
+/// retail-identical), then for each Great Work in binding order
 /// `[0x0EAA3965, 0xDA9FC2BA, 0xDA9FC2BA]`, then two plot auxiliaries per city in binding order
 /// (`0x752D7FDD` south at `[x, y - 4000, anchor_z + 800]`, `0x133D5E11` north at
 /// `[x, y + 4000, anchor_z + 800]`, flags 14, ctrl `[0, 0, 0xFFFFFFFF, 3]`), then (when
@@ -610,6 +611,9 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
             control16(0, 0),
             anchor_bins(ratings, 0),
         );
+        // The native region view sizes the plot border/pick box from the region EcoGame's retail
+        // 2 km PlayArea transformed by this anchor; the anchor scale carries the real footprint.
+        record.apply_region_plot_scale(city.box_half_meters);
         record.set_connections(Vec::new());
         anchor_slots.push(units.len());
         units.push(record);
@@ -887,6 +891,8 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         road_elevation,
         portal_position,
         portal_rotation,
+        rail_portal,
+        interchange_markers,
         edge_markers,
         options,
     } = *inputs;
@@ -1018,8 +1024,24 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
     road_portal.set_connections(vec![trading_slot as u32]);
     let road_portal_slot = units.len();
     units.push(road_portal);
-    // 8. Local rail / boat / air portals (donor local positions).
+    for &(marker_pos, marker_rot) in interchange_markers {
+        let mut marker = super::region_units::placed_record(
+            super::region_units::INTERCHANGE_MARKER_ID,
+            0,
+            marker_pos,
+            marker_rot,
+            14,
+            super::region_units::control16(0, 3),
+            Vec::new(),
+        );
+        marker.place(marker_pos, marker_rot, map_half);
+        units.push(marker);
+    }
+    // 8. Local rail / boat / air portals (rail relocated when authored `[[rail]]` crosses city).
     let mut rail = donor_record(donor_units, 9, RAIL_PORTAL_ID)?;
+    if let Some((rail_pos, rail_rot)) = rail_portal {
+        rail.place(rail_pos, rail_rot, map_half);
+    }
     rail.uid = 0;
     rail.set_connections(vec![trading_slot as u32]);
     let rail_slot = units.len();
@@ -1102,6 +1124,66 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         record.place(marker.position, marker.rotation, map_half);
         record.uid = 0;
         record.set_connections(Vec::new());
+        units.push(record);
+    }
+    allocate_uids(&mut units)
+}
+
+/// Build a donor-shape city unit table for a region without `routes.toml`, replacing the single
+/// donor CityBox (slot 2) with one CityBox (`0xEAD38A03`) per region city.
+///
+/// Preserves the donor highway corridor's portals and edge markers (scaled to `side_meters`,
+/// matching [`super::state_tail::donor_city_units_for_side`]) while giving every city in a
+/// multi-city or mapped region its allocated low-UID CityBoxes, a region-centred `DATA_VIEW_ID`
+/// (`0x9085E5AC`), and a `TRADING_CITY_CONNECTION_ID` (`0x4109A3CD`) bound to `own.uid`. Slot
+/// connection indices at or above slot 3 are shifted by `cities.len() - 1` so the portal-to-hub
+/// graph remains valid.
+///
+/// # Errors
+///
+/// Returns [`UnitPlanError`] when `cities`/`city_index`/`road_elevation` fail validation or when
+/// the pinned donor city unit table cannot be loaded.
+pub fn donor_city_units_for_region_city(
+    side_meters: u32,
+    cities: &[RegionCityPlacement],
+    city_index: usize,
+    road_elevation: f32,
+) -> Result<UnitTable, UnitPlanError> {
+    let boxes = city_box_records(cities, city_index, road_elevation)?;
+    let own = &cities[city_index];
+    let map_half = own.box_half_meters[0];
+    let mut donor = donor_city_units()?;
+    if side_meters != super::state_tail::SHIPPED_SIDE_METERS {
+        let scale = side_meters as f32 / super::state_tail::SHIPPED_SIDE_METERS as f32;
+        for unit in &mut donor.units {
+            unit.position[0] *= scale;
+            unit.position[1] *= scale;
+        }
+    }
+    let delta = (boxes.len() - 1) as u32;
+    let mut units = Vec::with_capacity(donor.units.len() + boxes.len() - 1);
+    let mut telemetry = donor_record(&donor.units, 0, TELEMETRY_ID)?;
+    telemetry.uid = 0;
+    units.push(telemetry);
+    let mut controller = donor_record(&donor.units, 1, CONTROLLER_ID)?;
+    controller.uid = 0;
+    units.push(controller);
+    units.extend(boxes);
+    for mut record in donor.units.into_iter().skip(3) {
+        record.uid = 0;
+        let remapped: Vec<u32> = record
+            .connections
+            .iter()
+            .map(|&slot| if slot >= 3 { slot + delta } else { slot })
+            .collect();
+        record.set_connections(remapped);
+        if record.id == DATA_VIEW_ID {
+            let z = record.position[2];
+            let rotation = record.rotation;
+            record.place([own.x_meters, own.y_meters, z], rotation, map_half);
+        } else if record.id == TRADING_CITY_CONNECTION_ID {
+            record.set_site_uid(own.uid)?;
+        }
         units.push(record);
     }
     allocate_uids(&mut units)

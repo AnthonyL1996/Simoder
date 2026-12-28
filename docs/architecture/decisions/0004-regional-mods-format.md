@@ -361,17 +361,18 @@ PNG as "current candidate"), this section is authoritative. Normative format tab
   the validated Schema 4 city and region extents. An 8 km city covers 100% of the `1000x562` map
   in an 8 km region, 50% (`500x281`) in a 16 km region and 25% (`250x141`) in a 32 km region; a
   4 km city in an 8 km region (50%) is `500x281`; non-square footprints scale width and height
-  independently (a mixed `0.125 x 0.5` footprint is `125x281`). *PO F1 decision (2026-12-22):*
-  a marker whose width and height footprints are both at or below the vanilla `0.125` (2 km in a
-  16 km region or smaller) keeps the retail `100x64` marker untouched (retail art, full opacity,
-  no hover or selection behaviour); zero on either axis or a non-positive effective target
-  (after falling back to the 1280x720 isometric template) is the same retail fallback. Retail
+  independently (a mixed `0.125 x 0.5` footprint is `125x281`). *PO F1 decision (2026-12-22,
+  superseded for positive footprints by the 2026-12-25 amendment below):* a marker whose width
+  and height footprints are both at or below the vanilla `0.125` (2 km in a 16 km region or
+  smaller) kept the retail `100x64` marker untouched (retail art, full opacity, no hover or
+  selection behaviour); zero on either axis or a non-positive effective target (after falling
+  back to the 1280x720 isometric template) remains the same retail fallback. Retail
   templates (no footprint row) remain untouched. Selected `_Zoom` slices follow the proportional
   marker target (`500x281`, `250x141`), with the same full-region alignment offset and retail
   250x175 behaviour for fallback/mod/opt-out/retail markers. `simoderIconScale` and
   `VANILLA_CITY_FOOTPRINT_COMPLEMENT` are removed in favour of `simoderIconTarget` and
-  `simoderIconScaleNeeded`; `VANILLA_CITY_FOOTPRINT_FRACTION = 0.125` remains the retail
-  threshold.
+  `simoderIconScaleNeeded`; `VANILLA_CITY_FOOTPRINT_FRACTION = 0.125` was the retail threshold
+  until the 2026-12-25 amendment below removed both `simoderIconScaleNeeded` and the constant.
   *Evidence:* unit tests in `region_engine::map_icon_scale` (30) cover `city_footprint`
   (8/16/32 km and non-square extents), proportional targets above 0.125 (`0.5`, `0.25`, `0.5x0.25`,
   `0.125x0.5`), vanilla/smaller retail fallback (`0.125`, `0.0625`) and zero/single-axis
@@ -379,6 +380,37 @@ PNG as "current candidate"), this section is authoritative. Normative format tab
   claimed art at a quarter footprint (`250x141`), selection `250x141`/`500x281`, vanilla/smaller
   selection staying retail and not hiding, and the retail/fallback/mod/opt-out paths; i686 release
   candidate; live MCP evidence in ignored investigation evidence.
+
+- **T8 proportional region-map markers for small positive footprints (2026-12-25).** *Approved
+  request:* the Product Owner reported on the Poznań 32 km claim map that Swarzędz (4 km) drew
+  the same plate size as Suchy Las/Komorniki (2 km), while Poznań (8 km) was the largest; the
+  4x4 plate had to be twice the linear size / four times the area of the 2x2 plate and the 8x8
+  plate the largest. *Root cause:* the 2026-12-22 PO F1 `0.125` cutoff treated every footprint
+  at or below `0.125` as vanilla. In a 32 km region a 4 km city is exactly
+  `4096/32768 = 0.125`, so Swarzędz and Luboń hit the cutoff and stayed at the retail `100x64`
+  marker, and the 2 km cities (`0.0625`) fell below it and stayed at the same `100x64` size;
+  only Poznań (`0.25`) scaled. *Decision:* remove the `0.125` cutoff and size every
+  custom-template marker with a positive width and height footprint in exact proportion to its
+  real footprint (`round(mTargetWidth * widthFraction)` × `round(mTargetHeight * heightFraction)`),
+  on both axes. A 32 km region therefore draws 8 km / 4 km / 2 km cities as `250x141` /
+  `125x70` / `63x35` on the `1000x562` claim map (4x4 is twice the linear size of 2x2 and half
+  of 8x8); `125x70`/`63x35` are valid targets (no retail floor). The zero-footprint /
+  non-positive-target retail fallback, the retail-template non-patching, the `map.png` 1280x720
+  claim-frame mapping, the Great Works `50x50` markers and the full-region alignment offset are
+  unchanged; the invisible `mCityPlates` anchor boxes and the clickable marker hit areas (the
+  marker image rect, which now follows the proportional size) stay centred on the same city
+  anchors. `simoderIconScaleNeeded` and `VANILLA_CITY_FOOTPRINT_FRACTION` are removed;
+  `simoderIconTarget` owns the per-axis target. *Ownership:* Simoder
+  `region_engine::map_icon_scale` (same host-owned adapter as the earlier T8 entries); no Base
+  or mod-data change (the Poznań mod already declares 8/4/4/2/2 km cities and the `mapGeometry`
+  fractions are derived correctly). *Evidence:* unit tests in
+  `region_engine::map_icon_scale` (35: 33 scaling + 2 timing) cover the Poznań 32 km 8/4/4/2/2
+  footprints, the
+  `125x70`/`63x35` targets and the 4x4-vs-2x2 ratio, the 1280x720 fallback frame,
+  small-footprint selection zoom slices, the zero/single-axis retail fallback and the
+  retail/fallback/mod/opt-out paths; x64 `simoder-d3d9 --lib` tests and the i686 compile check
+  ran offline (see the task record). Live verification on the Poznań Create Game map is the
+  remaining gate (no MCP live run in this pass).
 
 - **T14 regional connectivity format + EGB synthesis (2026-12-17/18).** Optional
   `[[map.greatWorks]]` slots in `region.toml` (unique `id`, display `name` default

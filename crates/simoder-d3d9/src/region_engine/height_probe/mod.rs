@@ -17,6 +17,339 @@ mod live_x86;
 /// Water plane model identifier reported to MCP clients.
 pub const WATER_PLANE_MODEL: &str = "per-city-scalar";
 
+/// D3D9 constants for matching the live `cTerrainHeightMap` render target (`T-brush-gpu-re-report.md`).
+const D3DFMT_A8R8G8B8: u32 = 21;
+const D3DUSAGE_RENDERTARGET: u32 = 1;
+const D3DPOOL_DEFAULT: u32 = 0;
+/// Verified `controlMap*` resource tags from `graph-names.txt` and `sc13modloader.log`.
+const TAG_CONTROL_MAP_RT: u32 = 0x092C_FE28;
+const TAG_CONTROL_MAP_RT2: u32 = 0x99D4_18CA;
+const TAG_CONTROL_MAP_4CPU: u32 = 0x1E53_E618;
+
+#[derive(Clone, Copy)]
+struct HeightRtTarget {
+    tag: u32,
+    _texture: usize,
+    _side: u32,
+}
+
+static ACTIVE_TEXTURE_TAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static CONTROL_MAP_TARGETS: Mutex<Vec<HeightRtTarget>> = parking_lot::const_mutex(Vec::new());
+static HEIGHT_RT_UPLOAD_PENDING: AtomicBool = AtomicBool::new(false);
+static IN_HEIGHT_MAP_REL: AtomicBool = AtomicBool::new(false);
+static HEIGHT_EDIT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_UPLOADED_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HEIGHT_MAP_REL_ENTRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_HEIGHT_SURFACE: Mutex<Option<(usize, usize)>> = parking_lot::const_mutex(None);
+static HEIGHT_F32_CACHE: Mutex<(u32, u64, Vec<f32>)> = parking_lot::const_mutex((0, 0, Vec::new()));
+
+/// Swap the active `cTextureManager::CreateTexture` resource tag and return the previous value.
+pub(crate) fn swap_active_texture_tag(tag: u32) -> u32 {
+    ACTIVE_TEXTURE_TAG.swap(tag, Ordering::AcqRel)
+}
+
+/// Mark entry into `cTerrainHeightMap::UpdateHeightMapRel/Abs` so `on_set_render_target` captures `[hm+0x38]`.
+pub(crate) fn enter_height_map_rel() {
+    HEIGHT_MAP_REL_ENTRIES.fetch_add(1, Ordering::Relaxed);
+    IN_HEIGHT_MAP_REL.store(true, Ordering::Release);
+}
+
+/// Capture the exact live `[hm+0x38]` `IDirect3DSurface9*` bound while `UpdateHeightMapRel/Abs` runs.
+pub(crate) fn on_set_render_target(device: usize, index: u32, target: usize) {
+    if index == 0 && device != 0 && target != 0 && IN_HEIGHT_MAP_REL.load(Ordering::Acquire) {
+        *LAST_HEIGHT_SURFACE.lock() = Some((device, target));
+    }
+}
+
+/// Synchronously replay any Store A height edit onto the live `[hm+0x38]` surface right after
+/// `UpdateHeightMapRel/Abs` finishes, before the terrain mesh vertex shader samples it.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn exit_height_map_rel() {
+    IN_HEIGHT_MAP_REL.store(false, Ordering::Release);
+    let version = HEIGHT_EDIT_VERSION.load(Ordering::Acquire);
+    if version == 0 {
+        return;
+    }
+    let Some((device, surface)) = *LAST_HEIGHT_SURFACE.lock() else {
+        return;
+    };
+    let prev_ver = LAST_UPLOADED_VERSION.load(Ordering::Acquire);
+    let needs_staging = version != prev_ver;
+    let side = 256u32;
+    let mut cache = HEIGHT_F32_CACHE.lock();
+    if needs_staging || cache.0 != side || cache.2.len() != (side * side) as usize {
+        let Some(data) = live_x86::snapshot_normalized_height_f32(side) else {
+            return;
+        };
+        *cache = (side, version, data);
+    }
+    let hr = crate::device_proxy::native::upload_height_surface(
+        device,
+        surface,
+        &cache.2,
+        side,
+        side,
+        needs_staging,
+    );
+    drop(cache);
+    if hr >= 0 {
+        LAST_UPLOADED_VERSION.store(version, Ordering::Release);
+    }
+}
+
+/// Host-test stub for [`exit_height_map_rel`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn exit_height_map_rel() {
+    IN_HEIGHT_MAP_REL.store(false, Ordering::Release);
+}
+
+fn is_control_map_tag(tag: u32) -> bool {
+    matches!(tag, TAG_CONTROL_MAP_RT | TAG_CONTROL_MAP_RT2 | TAG_CONTROL_MAP_4CPU)
+}
+
+/// Observe `IDirect3DDevice9::CreateTexture` and capture exact `controlMap*` RTs by tag.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn on_create_texture(
+    texture: usize,
+    width: u32,
+    height: u32,
+    _levels: u32,
+    usage: u32,
+    format: u32,
+    pool: u32,
+) {
+    let tag = ACTIVE_TEXTURE_TAG.load(Ordering::Acquire);
+    if texture == 0 || tag == 0 {
+        return;
+    }
+    if is_control_map_tag(tag)
+        && format == D3DFMT_A8R8G8B8
+        && pool == D3DPOOL_DEFAULT
+        && usage == D3DUSAGE_RENDERTARGET
+        && width == height
+        && width >= 512
+    {
+        let mut list = CONTROL_MAP_TARGETS.lock();
+        list.retain(|t| t.tag != tag);
+        list.push(HeightRtTarget {
+            tag,
+            _texture: texture,
+            _side: width,
+        });
+    }
+}
+
+/// Clear pending upload flags across device resets.
+///
+/// Re-created `controlMap*` targets replace prior entries by tag in [`on_create_texture`];
+/// keeping the captured list avoids losing live handles on non-destructive reset callbacks.
+pub(crate) fn on_device_reset() {
+    HEIGHT_RT_UPLOAD_PENDING.store(false, Ordering::Release);
+    *LAST_HEIGHT_SURFACE.lock() = None;
+    LAST_UPLOADED_VERSION.store(0, Ordering::Release);
+    #[cfg(all(windows, target_arch = "x86", not(test)))]
+    crate::device_proxy::native::release_height_staging();
+}
+
+/// Bump the height edit version so the next in-frame `UpdateHeightMapRel` replays the Store A edit.
+pub(crate) fn request_height_rt_upload() {
+    HEIGHT_EDIT_VERSION.fetch_add(1, Ordering::AcqRel);
+    HEIGHT_RT_UPLOAD_PENDING.store(true, Ordering::Release);
+}
+
+/// Flush any pending height-RT upload on the D3D9 render thread (`Present`).
+///
+/// NOTE: `GetRenderTargetData`/`UpdateSurface` on live-bound `controlMapRT`/`RT2` at `Present`
+/// deadlocks or returns `D3DERR_INVALIDCALL` (`0x8876086C`); disabled until replaced by a safe
+/// non-blocking in-frame pass.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn flush_height_rt_upload(_device: usize) {
+    let _ = HEIGHT_RT_UPLOAD_PENDING.swap(false, Ordering::AcqRel);
+}
+
+/// Host-test stub for [`flush_height_rt_upload`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn flush_height_rt_upload(_device: usize) {
+    HEIGHT_RT_UPLOAD_PENDING.store(false, Ordering::Release);
+}
+
+/// Maximum cells accepted in one `api.terrain` rectangle read or write (`128 × 128`).
+pub const MAX_HEIGHT_RECT_CELLS: usize = 128 * 128;
+
+/// Generic terrain raster metadata returned by [`live_terrain_info`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TerrainInfo {
+    /// Store A `u16` physics raster side (cells per axis).
+    pub side: u32,
+    /// Horizontal world extent (`flat_scale`, meters).
+    pub flat_scale: f32,
+    /// Vertical quantization span (`max_scale`, meters).
+    pub max_scale: f32,
+    /// Vertical zero offset (`height_bias`, meters).
+    pub height_bias: f32,
+    /// Current per-city sea-level plane (`cTerrainGfx+0x252C4`), if finite.
+    pub sea_level: Option<f32>,
+}
+
+/// Build a read-only JSON snapshot for the `terrain-probe` diagnostics observation.
+pub(crate) fn diagnostics_snapshot(observed_at_unix_ms: u64) -> serde_json::Value {
+    let info = live_terrain_info();
+    let captured = *LAST_HEIGHT_SURFACE.lock();
+    let targets: Vec<serde_json::Value> = CONTROL_MAP_TARGETS
+        .lock()
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "tagHex": format!("0x{:08x}", t.tag),
+                "textureHex": format!("0x{:08x}", t._texture),
+                "side": t._side,
+            })
+        })
+        .collect();
+    #[cfg(all(windows, target_arch = "x86", not(test)))]
+    let scbvh = serde_json::Value::from(live_x86::read_scbvh_diagnostics());
+    #[cfg(not(all(windows, target_arch = "x86", not(test))))]
+    let scbvh = serde_json::Value::Null;
+
+    serde_json::json!({
+        "available": true,
+        "schemaVersion": 1,
+        "observedAtUnixMs": observed_at_unix_ms,
+        "terrainLoaded": info.is_some(),
+        "rasterSide": info.map(|i| i.side),
+        "flatScale": info.map(|i| i.flat_scale),
+        "maxScale": info.map(|i| i.max_scale),
+        "heightBias": info.map(|i| i.height_bias),
+        "seaLevel": info.and_then(|i| i.sea_level),
+        "scbvh": scbvh,
+        "heightRt": {
+            "capturedDeviceHex": captured.map(|(d, _)| format!("0x{d:08x}")),
+            "capturedSurfaceHex": captured.map(|(_, s)| format!("0x{s:08x}")),
+            "editVersion": HEIGHT_EDIT_VERSION.load(Ordering::Acquire),
+            "lastUploadedVersion": LAST_UPLOADED_VERSION.load(Ordering::Acquire),
+            "relEntryCount": HEIGHT_MAP_REL_ENTRIES.load(Ordering::Relaxed),
+            "controlMapTargets": targets,
+        },
+    })
+}
+
+/// Read live terrain metadata when a city terrain is loaded.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_terrain_info() -> Option<TerrainInfo> {
+    live_x86::read_terrain_info()
+}
+
+/// Host-test stub for [`live_terrain_info`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_terrain_info() -> Option<TerrainInfo> {
+    None
+}
+
+/// Read a row-major rectangle of world heights (meters) from Store A.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_read_height_rect(x0: u32, y0: u32, w: u32, h: u32) -> Result<Vec<f32>, &'static str> {
+    live_x86::read_height_rect(x0, y0, w, h)
+}
+
+/// Host-test stub for [`live_read_height_rect`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_read_height_rect(
+    _x0: u32,
+    _y0: u32,
+    _w: u32,
+    _h: u32,
+) -> Result<Vec<f32>, &'static str> {
+    Err("unsupported-target")
+}
+
+/// Write a row-major rectangle of world heights (meters) into Store A and mark control map dirty.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_write_height_rect(
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+    heights: &[f32],
+) -> Result<usize, &'static str> {
+    live_x86::write_height_rect(x0, y0, w, h, heights)
+}
+
+/// Host-test stub for [`live_write_height_rect`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_write_height_rect(
+    _x0: u32,
+    _y0: u32,
+    _w: u32,
+    _h: u32,
+    _heights: &[f32],
+) -> Result<usize, &'static str> {
+    Err("unsupported-target")
+}
+
+/// Raycast the current mouse cursor onto the city terrain/sea plane (`[x, y, z]` meters).
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_raycast_cursor_world() -> Option<[f32; 3]> {
+    live_x86::raycast_cursor_world()
+}
+
+/// Host-test stub for [`live_raycast_cursor_world`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_raycast_cursor_world() -> Option<[f32; 3]> {
+    None
+}
+
+/// Read the live per-city sea-level plane (`cTerrainGfx+0x252C4`), if terrain is loaded.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn live_sea_level_meters() -> Option<f32> {
+    live_x86::read_sea_level_meters()
+}
+
+/// Host-test stub for [`live_sea_level_meters`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn live_sea_level_meters() -> Option<f32> {
+    None
+}
+
+/// Update the live per-city sea-level plane (`cTerrainGfx+0x252C4`), clamped to `[-1024, 1024]`.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn set_live_sea_level_meters(level: f32) -> Result<f32, &'static str> {
+    live_x86::write_sea_level_meters(level)
+}
+
+/// Host-test stub for [`set_live_sea_level_meters`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+pub(crate) fn set_live_sea_level_meters(_level: f32) -> Result<f32, &'static str> {
+    Err("unsupported-target")
+}
+
+/// Mark `cTerrainGfx+0x27A51` (control-map dirty flag) for `GenerateControlMap` refresh.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+#[allow(dead_code)]
+pub(crate) fn mark_live_control_map_dirty() -> bool {
+    live_x86::mark_control_map_dirty()
+}
+
+/// Host-test stub for [`mark_live_control_map_dirty`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+#[allow(dead_code)]
+pub(crate) fn mark_live_control_map_dirty() -> bool {
+    false
+}
+
+/// Read the Store A physics `u16` raster side when terrain is loaded.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+#[allow(dead_code)]
+pub(crate) fn live_physics_raster_side() -> Option<u32> {
+    live_x86::read_physics_raster_side()
+}
+
+/// Host-test stub for [`live_physics_raster_side`].
+#[cfg(not(all(windows, target_arch = "x86", not(test))))]
+#[allow(dead_code)]
+pub(crate) fn live_physics_raster_side() -> Option<u32> {
+    None
+}
+
 /// Decode a raw L16 height word into meters.
 pub fn decode_l16_height_meters(word: u16, max_scale: f32, height_bias: f32) -> f32 {
     ((f64::from(word) / 65535.0) as f32) * max_scale + height_bias

@@ -157,6 +157,13 @@ pub(crate) fn ensure_observer_registered() {
 pub(crate) fn initialize_chunk_renderer(resolved: ResolvedRendererConfig) {
     let rt = runtime();
     rt.present.set_enabled(resolved.chunked_rendering);
+    // Low preset cuts all 17 static layered render targets on large cities (e.g., 8 km Poznań:
+    // Balanced 507.3 MiB -> Minimal ~115 MiB) when no explicit per-profile variant is declared.
+    let layer_variant_override = match resolved.preset {
+        simoder_formats::RendererPreset::Low => Some(simoder_formats::LayerVariant::Minimal),
+        _ => None,
+    };
+    crate::region_engine::profile::set_layer_variant_override(layer_variant_override);
     crate::region_engine::profile::set_control_map_meters_per_pixel(
         resolved.control_map_meters_per_pixel,
     );
@@ -185,10 +192,11 @@ pub(crate) fn initialize_chunk_renderer(resolved: ResolvedRendererConfig) {
     emit_log(
         LogLevel::Info,
         &format!(
-            "Chunk renderer armed: enabled={} preset={} chunk=256m renderDistance={}ch ({}m) \
+            "Chunk renderer armed: enabled={} layerStreaming={} preset={} chunk=256m renderDistance={}ch ({}m) \
              nearRing={}ch ({}m) nearDecalHighRes={} fog={} ({}%..{}%) budget={}MiB \
              planned={:.1}MiB chunksPerFrame={} controlMap={}m/px terrainMesh={}x",
             resolved.chunked_rendering,
+            resolved.layer_streaming.as_str(),
             resolved.preset.as_str(),
             resolved.render_distance_chunks,
             resolved.render_distance_meters(),
@@ -228,7 +236,21 @@ pub(crate) fn switch_world_space(
             Ok(outcome) => {
                 let physics = guard.session.physics_contract();
                 let grid_side = guard.session.grid().chunks_per_side();
-                Some((outcome, physics, grid_side))
+                let atlas_vram_mib = guard.session.total_vram_bytes() as f64 / (1024.0 * 1024.0);
+                let streaming = guard.session.config().layer_streaming;
+                let profile_vram_mib = profile.map(|p| {
+                    crate::region_engine::vram_budget::estimate_for_profile(p).layer_allocated_bytes
+                        as f64
+                        / (1024.0 * 1024.0)
+                });
+                Some((
+                    outcome,
+                    physics,
+                    grid_side,
+                    atlas_vram_mib,
+                    streaming,
+                    profile_vram_mib,
+                ))
             }
             Err(err) => {
                 emit_log(
@@ -240,7 +262,9 @@ pub(crate) fn switch_world_space(
         }
     };
 
-    let Some((outcome, physics, grid_side)) = outcome_info else {
+    let Some((outcome, physics, grid_side, atlas_vram_mib, streaming, profile_vram_mib)) =
+        outcome_info
+    else {
         return;
     };
 
@@ -256,6 +280,7 @@ pub(crate) fn switch_world_space(
             LogLevel::Info,
             &format!(
                 "CHUNK_SPACE switch gen={} kind={} side={}m grid={}x{} source={} \
+                 layerStreaming={} atlasVram={:.1}MiB profileVram={:.1}MiB \
                  physics=eco:{} face:{} cpu:{} stride:{} vs_retargets={} ps_retargets={}",
                 outcome.generation,
                 outcome.current.kind_str(),
@@ -263,6 +288,9 @@ pub(crate) fn switch_world_space(
                 grid_side,
                 grid_side,
                 source,
+                streaming.as_str(),
+                atlas_vram_mib,
+                profile_vram_mib.unwrap_or(0.0),
                 physics.eco_side,
                 physics.physics_face,
                 physics.control_cpu_side,
@@ -389,6 +417,31 @@ impl DeviceProxyObserver for ChunkRendererRuntime {
         self.present.arm();
         #[cfg(target_arch = "x86")]
         crate::region_engine::region_uv::on_device_reset();
+        #[cfg(target_arch = "x86")]
+        crate::region_engine::height_probe::on_device_reset();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_create_texture(
+        &self,
+        _device: usize,
+        texture: usize,
+        width: u32,
+        height: u32,
+        levels: u32,
+        usage: u32,
+        format: u32,
+        pool: u32,
+    ) {
+        #[cfg(all(windows, target_arch = "x86", not(test)))]
+        crate::region_engine::height_probe::on_create_texture(
+            texture, width, height, levels, usage, format, pool,
+        );
+    }
+
+    fn on_set_render_target(&self, device: usize, index: u32, target: usize) {
+        #[cfg(all(windows, target_arch = "x86", not(test)))]
+        crate::region_engine::height_probe::on_set_render_target(device, index, target);
     }
 
     fn on_present_before(&self, device: usize) {
@@ -396,6 +449,8 @@ impl DeviceProxyObserver for ChunkRendererRuntime {
         // reports the side the render-target manager actually resolved for the control family.
         #[cfg(all(windows, target_arch = "x86", not(test)))]
         crate::region_engine::report_control_map_rt_created();
+        #[cfg(all(windows, target_arch = "x86", not(test)))]
+        crate::region_engine::height_probe::flush_height_rt_upload(device);
         self.flush_constants_if_dirty(device);
         match self.present.take_plan() {
             PresentPlan::NoWork => (),

@@ -14,8 +14,8 @@ use common::game_data::ensure_game_data;
 use common::schema4::*;
 use simoder_mods::schema4::{
     CITY_ZONES_BYTES, NORTH_PLOT_AUX_ID, PathSet, REGION_VIEW_BOX_UID_BASE, REGION_ZONES_BYTES,
-    RegionOutcome, SHARED_PLOT_ANCHOR_ID, SOUTH_PLOT_AUX_ID, UnitTable, decode_pathset,
-    decode_state_prefix, gunzip_state, load_region_mod, plan_region,
+    RegionOutcome, SHARED_PLOT_ANCHOR_ID, SOUTH_PLOT_AUX_ID, UNIT_FLAG_SCALE, UnitTable,
+    decode_pathset, decode_state_prefix, gunzip_state, load_region_mod, plan_region,
 };
 
 const REGION: &str = "egbplan";
@@ -171,7 +171,15 @@ fn plan_region_accepts_four_km_synthesized_city_with_road_to_its_own_border() {
     let anchor = &region_units.units[0];
     assert_eq!(anchor.uid, REGION_VIEW_BOX_UID_BASE);
     assert_eq!(anchor.position, [0.0, 0.0, -1024.0]);
-    assert_eq!(anchor.flags, 14);
+    assert_eq!(
+        anchor.flags,
+        14 | UNIT_FLAG_SCALE,
+        "4 km anchor carries the region-view plot scale flag"
+    );
+    assert_eq!(
+        anchor.scale, 2.0,
+        "4 km region-view plot scale = extent / 2048"
+    );
     assert_eq!(anchor.connections, vec![1, 2]);
     assert_eq!(region_units.units[1].position, [0.0, -4000.0, -224.0]);
     assert_eq!(region_units.units[2].position, [0.0, 4000.0, -224.0]);

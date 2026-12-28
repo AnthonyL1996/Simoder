@@ -438,7 +438,7 @@ pub(super) fn build_engine_api(
             lua.to_value_with(&profile, SERDE_NIL_OPTIONS)
         })?,
     )?;
-    let clr_owner = owner;
+    let clr_owner = owner.clone();
     engine.set(
         "clearRegionEnvironment",
         lua.create_function(move |_, ()| {
@@ -478,6 +478,31 @@ pub(super) fn build_engine_api(
                 None => reg.active_profile(),
             };
             lua.to_value_with(&profile, SERDE_NIL_OPTIONS)
+        })?,
+    )?;
+    let status_owner = owner;
+    engine.set(
+        "getRegionReloadStatus",
+        lua.create_function(move |lua, mod_id: Option<String>| {
+            if !allow_external_effects {
+                return Ok(Value::Nil);
+            }
+            let target = match (&status_owner, mod_id) {
+                (EngineOwner::Base, Some(id)) => id,
+                (EngineOwner::Base, None) => {
+                    let pending = crate::region_engine::global_region_registry().pending_reloads();
+                    return lua.to_value_with(&pending, SERDE_NIL_OPTIONS);
+                }
+                (EngineOwner::Mod(own_id, _), Some(requested)) if requested != *own_id => {
+                    return Err(mlua::Error::runtime(
+                        "a mod may only query its own region reload status",
+                    ));
+                }
+                (EngineOwner::Mod(own_id, _), _) => own_id.clone(),
+            };
+            let status = crate::region_engine::global_region_registry()
+                .region_reload_status(&target);
+            lua.to_value_with(&status, SERDE_NIL_OPTIONS)
         })?,
     )?;
     engine.set_readonly(true);
@@ -839,6 +864,55 @@ fn install_mods_bindings(
                     )
                 },
             )
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    mods_tbl
+        .set(
+            "regionUpgrade",
+            lua.create_function(move |lua, req: mlua::Value| {
+                let json_req: serde_json::Value = lua.from_value(req).unwrap_or(serde_json::Value::Null);
+                let action = json_req
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("status");
+                let phase = json_req
+                    .get("phase")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("region_view");
+                let save_region_id = json_req
+                    .get("saveRegionId")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                let mod_id = json_req.get("modId").and_then(serde_json::Value::as_str);
+                let region_name = json_req.get("regionName").and_then(serde_json::Value::as_str);
+                let apply_deposit_masks = json_req
+                    .get("applyDepositMasks")
+                    .and_then(serde_json::Value::as_bool);
+                let confirm_full_reset = json_req
+                    .get("confirmFullReset")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let reason = json_req.get("reason").and_then(serde_json::Value::as_str);
+                match crate::region_engine::region_upgrade_host::handle_region_upgrade(
+                    action,
+                    phase,
+                    save_region_id,
+                    mod_id,
+                    region_name,
+                    apply_deposit_masks,
+                    confirm_full_reset,
+                    reason,
+                ) {
+                    Ok(val) => lua.to_value_with(&val, SERDE_NIL_OPTIONS),
+                    Err(err) => {
+                        let tbl = lua.create_table()?;
+                        tbl.set("ok", false)?;
+                        tbl.set("error", err)?;
+                        Ok(mlua::Value::Table(tbl))
+                    }
+                }
+            })
             .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
@@ -1600,6 +1674,143 @@ mod region_environment_tests {
                 .get_profile(ENV_ID)
                 .is_none()
         );
+    }
+
+    /// AUD-69-004: `api.engine.getRegionReloadStatus` enforces cross-mod denial, explicit self
+    /// query, Base read-all (`None`) and targeted (`Some(id)`), and staging `nil` isolation.
+    #[test]
+    fn region_reload_status_enforces_owner_scoping_base_read_all_and_staging_isolation() {
+        use crate::region_engine::{
+            CityDimensionProfile, DeclaredCityIdentity, DeclaredRegionProfile, RegionDeclarationKind,
+            RegionDraftAction, global_region_registry,
+        };
+
+        let _guard = GLOBAL_REGION_STATE.lock();
+        let global = global_region_registry();
+        global.clear_active_environment();
+
+        const TARGET_MOD: &str = "test.status.target";
+        const OTHER_MOD: &str = "test.status.other";
+        const ENV_ID: u64 = 0x534D_7701;
+
+        let p8 = CityDimensionProfile::new(8192, 512, 1024, 1024, 4096)
+            .unwrap()
+            .resolve_layer_variant()
+            .unwrap();
+        let p4 = CityDimensionProfile::new(4096, 256, 512, 512, 2048)
+            .unwrap()
+            .resolve_layer_variant()
+            .unwrap();
+        global
+            .register_declared_city_profile_with_identity(
+                TARGET_MOD,
+                ENV_ID,
+                p8,
+                DeclaredCityIdentity {
+                    region_id: "scoperegion".into(),
+                    city_id: "alpha".into(),
+                    raster_class: None,
+                    declared_rasters: Default::default(),
+                },
+            )
+            .unwrap();
+        global.activate_environment(ENV_ID).unwrap();
+        let staged = global
+            .commit_region_reload(
+                TARGET_MOD,
+                2,
+                RegionDraftAction::ApplyDeclaredLive {
+                    declaration: RegionDeclarationKind::LegacyRegionToon,
+                    declared_profiles: vec![DeclaredRegionProfile {
+                        environment_id: ENV_ID,
+                        profile: p4,
+                        region_environment: None,
+                        identity: DeclaredCityIdentity {
+                            region_id: "scoperegion".into(),
+                            city_id: "alpha".into(),
+                            raster_class: None,
+                            declared_rasters: Default::default(),
+                        },
+                    }],
+                    preserved_active_city: Some(ENV_ID),
+                },
+                &[],
+            )
+            .unwrap();
+        assert!(staged.is_some());
+
+        let lua = Lua::new();
+        let registry = Arc::new(EngineEventLuauRegistry::new());
+        let draft = Arc::new(Mutex::new(None));
+        expose(&lua, &registry, "target_mod", EngineOwner::Mod(TARGET_MOD.into(), 1), true, draft.clone());
+        expose(&lua, &registry, "other_mod", EngineOwner::Mod(OTHER_MOD.into(), 1), true, draft.clone());
+        expose(&lua, &registry, "base", EngineOwner::Base, true, draft.clone());
+        expose(&lua, &registry, "staging_base", EngineOwner::Base, false, draft.clone());
+        expose(&lua, &registry, "staging_mod", EngineOwner::Mod(TARGET_MOD.into(), 1), false, draft);
+
+        // 1. Cross-mod query from OTHER_MOD targeting TARGET_MOD is rejected.
+        let cross_err = lua
+            .load(format!("other_mod.getRegionReloadStatus('{TARGET_MOD}')"))
+            .exec()
+            .expect_err("cross-mod reload status query must fail");
+        assert!(
+            cross_err
+                .to_string()
+                .contains("a mod may only query its own region reload status"),
+            "{cross_err}"
+        );
+
+        // 2. Explicit self `modId` AND omitted `modId` succeed for TARGET_MOD.
+        lua.load(format!(
+            r#"
+            local implicit = target_mod.getRegionReloadStatus()
+            local explicit = target_mod.getRegionReloadStatus('{TARGET_MOD}')
+            assert(implicit ~= nil and implicit.state == 'pending-next-load')
+            assert(explicit ~= nil and explicit.state == 'pending-next-load')
+            assert(explicit.code == 'REGION_RELOAD_PENDING_NEXT_LOAD')
+            assert(explicit.modId == '{TARGET_MOD}')
+            assert(explicit.activeCity.cityId == 'alpha')
+            assert(other_mod.getRegionReloadStatus() == nil)
+            assert(other_mod.getRegionReloadStatus('{OTHER_MOD}') == nil)
+        "#
+        ))
+        .exec()
+        .unwrap();
+
+        // 3. Simoder-Base can query both `Some(mod_id)` and `None` (all pending reloads).
+        lua.load(format!(
+            r#"
+            local single = base.getRegionReloadStatus('{TARGET_MOD}')
+            assert(single ~= nil and single.state == 'pending-next-load')
+            assert(single.modId == '{TARGET_MOD}')
+            local all = base.getRegionReloadStatus()
+            assert(type(all) == 'table' and #all >= 1)
+            local found = false
+            for _, entry in ipairs(all) do
+                if entry.modId == '{TARGET_MOD}' and entry.code == 'REGION_RELOAD_PENDING_NEXT_LOAD' then
+                    found = true
+                end
+            end
+            assert(found, 'Base read-all must include pending reload for target mod')
+        "#
+        ))
+        .exec()
+        .unwrap();
+
+        // 4. Staging host (`!allow_external_effects`) returns `nil` for both Base and Mod.
+        lua.load(format!(
+            r#"
+            assert(staging_base.getRegionReloadStatus() == nil)
+            assert(staging_base.getRegionReloadStatus('{TARGET_MOD}') == nil)
+            assert(staging_mod.getRegionReloadStatus() == nil)
+            assert(staging_mod.getRegionReloadStatus('{TARGET_MOD}') == nil)
+        "#
+        ))
+        .exec()
+        .unwrap();
+
+        global.clear_active_environment();
+        global.unregister_owner_profiles(TARGET_MOD);
     }
 }
 

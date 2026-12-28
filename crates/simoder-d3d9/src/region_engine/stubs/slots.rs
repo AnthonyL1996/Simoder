@@ -117,6 +117,11 @@ pub struct GateAddresses {
     /// stubs. The state/tile-read gate (`emit_city_gate`) deliberately never reads this word so
     /// the shared donor alias keeps its fail-closed state layout.
     pub render_alias_environment: u32,
+    /// Per-instance `[cEcoGame+0x3D4]` word written by `emit_instance_gate` before calling
+    /// [`Self::state_environment_adopter`].
+    pub instance_observed_environment: u32,
+    /// Per-instance acceptance byte set by the adopter for `EcoGameGrid`/`EcoGameBounds`.
+    pub instance_accepted: u32,
     /// Absolute VA of the slot holding the production instance-gate rejection logger.
     ///
     /// The instance-gated stubs call it on their retail-replay branch only; see

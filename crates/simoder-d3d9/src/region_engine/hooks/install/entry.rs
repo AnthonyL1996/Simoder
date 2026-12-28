@@ -8,18 +8,20 @@ use crate::hooks::seams::{RegionSeam, ResolvedRegionSeams};
 use crate::win32_trampoline::TrampolinePage;
 
 use super::super::{
-    EndRegionLoadFn, ForestTopDownTexturesFn, ORIG_END_REGION_LOAD, ORIG_FOREST_TOP_DOWN_TEXTURES,
-    ORIG_SEND_REGION_LOAD_RESULT, ORIG_TERRAIN_PAGE_UPDATE, ORIG_TERRAIN_SCALE,
-    ORIG_ZONING_ADD_OR_UPDATE, ORIG_ZONING_INIT, ORIG_ZONING_PARCEL_QUERY, ORIG_ZONING_POINT_QUERY,
-    ORIG_ZONING_POLY_QUERY, ORIG_ZONING_REMOVE_PARCEL, ORIG_ZONING_SHUTDOWN,
-    SendRegionLoadResultFn, TerrainPageUpdateFn, TerrainScaleSetterFn,
-    ZoningGridAddOrUpdateParcelFn, ZoningGridInitFn, ZoningGridParcelQueryFn,
-    ZoningGridPointQueryFn, ZoningGridPolyQueryFn, ZoningGridRemoveParcelFn, ZoningGridShutdownFn,
-    hook_terrain_scale_setter, hook_zoning_grid_add_or_update_parcel, hook_zoning_grid_init,
-    hook_zoning_grid_parcel_query, hook_zoning_grid_point_query, hook_zoning_grid_poly_query,
-    hook_zoning_grid_remove_parcel, hook_zoning_grid_shutdown, observe_end_region_load,
+    CameraBaseUpdateFn, EndRegionLoadFn, ForestTopDownTexturesFn, ORIG_CAMERA_BASE_UPDATE,
+    ORIG_END_REGION_LOAD, ORIG_FOREST_TOP_DOWN_TEXTURES, ORIG_SEND_REGION_LOAD_RESULT,
+    ORIG_TERRAIN_PAGE_UPDATE, ORIG_TERRAIN_SCALE, ORIG_TEXTURE_MANAGER_CREATE,
+    ORIG_UPDATE_HEIGHT_MAP_REL, ORIG_UPDATE_HEIGHT_MAP_ABS, ORIG_ZONING_ADD_OR_UPDATE, ORIG_ZONING_INIT, ORIG_ZONING_PARCEL_QUERY,
+    ORIG_ZONING_POINT_QUERY, ORIG_ZONING_POLY_QUERY, ORIG_ZONING_REMOVE_PARCEL,
+    ORIG_ZONING_SHUTDOWN, SendRegionLoadResultFn, TerrainPageUpdateFn, TerrainScaleSetterFn,
+    TextureManagerCreateFn, UpdateHeightMapRelFn, UpdateHeightMapAbsFn, ZoningGridAddOrUpdateParcelFn,
+    ZoningGridInitFn, ZoningGridParcelQueryFn, ZoningGridPointQueryFn, ZoningGridPolyQueryFn,
+    ZoningGridRemoveParcelFn, ZoningGridShutdownFn, hook_terrain_scale_setter,
+    hook_zoning_grid_add_or_update_parcel, hook_zoning_grid_init, hook_zoning_grid_parcel_query,
+    hook_zoning_grid_point_query, hook_zoning_grid_poly_query, hook_zoning_grid_remove_parcel,
+    hook_zoning_grid_shutdown, observe_camera_base_update, observe_end_region_load,
     observe_forest_top_down_textures, observe_send_region_load_result, observe_terrain_page_update,
-    prepare_trampoline,
+    observe_texture_manager_create, observe_update_height_map_rel, observe_update_height_map_abs, prepare_trampoline,
 };
 
 use super::{PreparedBootstrap, PreparedEntryDetour};
@@ -64,6 +66,10 @@ pub(super) fn prepare_entry_detours(
     let end_load_va = va(RegionSeam::EndRegionLoad)?;
     let terrain_forest_top_down_va = va(RegionSeam::TerrainForestTopDownTextures)?;
     let terrain_page_update_va = va(RegionSeam::TerrainPageUpdate)?;
+    let camera_base_update_va = va(RegionSeam::CameraBaseUpdate)?;
+    let tex_mgr_create_va = va(RegionSeam::TextureManagerCreate)?;
+    let update_height_rel_va = va(RegionSeam::UpdateHeightMapRel)?;
+    let update_height_abs_va = va(RegionSeam::UpdateHeightMapAbs)?;
 
     // SAFETY: Every VA, instruction boundary, and operand offset was verified against `10.3.6.0`.
     // All trampolines are prepared and `ORIG_*` stored BEFORE any `.text` site is patched, and
@@ -132,6 +138,23 @@ pub(super) fn prepare_entry_detours(
         let _ = ORIG_TERRAIN_PAGE_UPDATE.set(std::mem::transmute::<usize, TerrainPageUpdateFn>(
             page_update_trampoline,
         ));
+        let camera_update_trampoline = prepare_trampoline(page, camera_base_update_va, 6)?;
+        let _ = ORIG_CAMERA_BASE_UPDATE.set(std::mem::transmute::<usize, CameraBaseUpdateFn>(
+            camera_update_trampoline,
+        ));
+        let tex_mgr_create_trampoline = prepare_trampoline(page, tex_mgr_create_va, 8)?;
+        let _ = ORIG_TEXTURE_MANAGER_CREATE.set(std::mem::transmute::<
+            usize,
+            TextureManagerCreateFn,
+        >(tex_mgr_create_trampoline));
+        let update_height_rel_trampoline = prepare_trampoline(page, update_height_rel_va, 7)?;
+        let _ = ORIG_UPDATE_HEIGHT_MAP_REL.set(std::mem::transmute::<usize, UpdateHeightMapRelFn>(
+            update_height_rel_trampoline,
+        ));
+        let update_height_abs_trampoline = prepare_trampoline(page, update_height_abs_va, 7)?;
+        let _ = ORIG_UPDATE_HEIGHT_MAP_ABS.set(std::mem::transmute::<usize, UpdateHeightMapAbsFn>(
+            update_height_abs_trampoline,
+        ));
     }
 
     for (seam, stolen_len, loader_hook) in [
@@ -199,6 +222,26 @@ pub(super) fn prepare_entry_detours(
         terrain_page_update_va,
         6,
         observe_terrain_page_update as *const () as usize,
+    );
+    prepared.push_stub(
+        camera_base_update_va,
+        6,
+        observe_camera_base_update as *const () as usize,
+    );
+    prepared.push_stub(
+        tex_mgr_create_va,
+        8,
+        observe_texture_manager_create as *const () as usize,
+    );
+    prepared.push_stub(
+        update_height_rel_va,
+        7,
+        observe_update_height_map_rel as *const () as usize,
+    );
+    prepared.push_stub(
+        update_height_abs_va,
+        7,
+        observe_update_height_map_abs as *const () as usize,
     );
     Ok(())
 }

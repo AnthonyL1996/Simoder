@@ -24,6 +24,7 @@ use super::swap::{RawShaderAlias, ShaderHandleOps};
 use super::{MAX_PROGRAM_BYTES, MAX_PROGRAM_LOG_LINES};
 
 mod audit;
+mod authorization_race;
 mod ledger_log;
 mod limits_parity;
 mod recovery;

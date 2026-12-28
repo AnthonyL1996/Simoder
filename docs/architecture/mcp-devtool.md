@@ -70,15 +70,48 @@ MCP client enforces that and reports the version it found.
 
 Typed world requests (`build-road`, `assign-zone`, `place-building`) and gestures (`click`, `drag`)
 are part of the same owner-bound callback. Admission validates the request before any seam is
-consulted: world points must be finite ground-plane coordinates, a gesture must carry a canonical
-renderer `captureId` and normalized `0..=1` coordinates, and the interaction step count is bounded.
-No build has a qualified background interaction seam yet, so those operations are refused with
-`Simoder has no qualified background interaction seam for world mutation` and the ABI result
-`CapabilityUnavailable`. They are never approximated with OS-level input, and a `Denied` result is
-reserved for a request outside the caller's Sandbox or shape. The seam that would qualify them is a
-game-interaction boundary (screen-position raycast plus the active tool's apply step) and needs the
-same version/build/call-site/ABI/thread qualification and fail-closed resolution as every other
-entry in the seam catalogue; until then the operation stays visibly unavailable.
+consulted: the armed Sandbox scope, finite world points, a canonical fresh renderer `captureId`
+receipt for the caller's session and current window geometry, normalized `0..=1` gesture
+coordinates, a positive tool identity, steps `1..=256` and rotation steps `-16..=16`; malformed or
+unknown fields are rejected at decode. The admitted request is dispatched on the owning thread
+through the single [`InteractionSeam`](../../crates/simoder-d3d9/src/game_operations/interaction/mod.rs)
+boundary. The seam reports which operations it qualifies for and applies an already admitted
+request; the host rechecks the deadline, authority and capture receipt immediately before apply,
+and then reads the typed postcondition through the game's bounded router (`unit-snapshot` before/after
+for road and building placement, `zone-lots` before/after for zoning, `get-build-tools`
+selected-tool state before/after for gestures). A seam that queues work over later frames reports
+`settled: false`, which the host reports as `unobserved` rather than claiming a change; a malformed
+receipt is an indeterminate failure.
+
+The build ships an **opt-in v1 native click/drag probe seam** (crate `win32_interaction_seam`). It
+is disabled by default and reports `click`/`drag` ready only when the operator set
+`SIMODER_INTERACTION_SEAM=probe` before launch, the loader published a verified retail
+`SimCity.exe` build, and all eight build-pinned `10.3.6.0` target prefixes (the `cGameAppMode`
+mouse down/move-pick/up handlers, the `cGameInputManager` mouse down/up enqueuers, the view camera
+accessor and the screen-to-ray/physics-pick helpers) resolve against the loaded `.text`. Before a
+gesture commits, the seam additionally verifies the live view-manager, active `SimCity` app-mode,
+input-manager, `SCUpdateAppMode` and physics-world objects and vtable slots, the app-mode input
+flag, the input-gate object, the inactive UI gate, and that the move/pick handler runs for the
+start point. Any mismatch, missing object, closed gate or unprocessed input-manager event refuses
+before or during the gesture; there is no OS-input, window-activation or message-posting fallback.
+
+The seam calls the game's own app-mode handlers in-process on the owning thread with client-pixel
+coordinates derived from the engine viewport (`[camera + 0x2A4]`). A click performs down then up
+at the same point; a drag performs down, at most 64 move/pick samples and up. It advertises only
+`click` and `drag`: `build-road`, `assign-zone` and `place-building` remain
+`missing-interaction-seam` until the world-to-screen projection and the direct tool-apply layer
+are qualified. The receipt lists the validated gates, pixel and normalized coordinates,
+engine-accepted press/release state and move/pick counts, and marks `qualification: "probe-only;
+live qualification pending"`; the gesture postcondition remains the router's `get-build-tools`
+selected-tool state, so a consumed gesture is not by itself proof of a world change.
+
+**Live qualification is pending.** The v1 probe must be run on a disposable Sandbox city with the
+window obscured and minimized, zero foreground/cursor/input changes from an independent observer, a
+fresh capture receipt, captured evidence and postcondition reads before the seam can be enabled by
+default or the three world operations can be unblocked. The MCP DevTool repository's
+capability-status and tool-inventory remain the authority for which client tools are exposed. See
+`crates/simoder-d3d9/tests/no_os_input_paths.rs` for the static no-input/no-activation guard and
+`crates/simoder-d3d9/src/win32_interaction_seam/` for the seam, gates and tests.
 
 A region that a mod declares through `region.toon` is registered in Simoder's region engine
 (environment, slot assignment, dimension profile) but not in the game's native region catalog.
@@ -145,10 +178,14 @@ current game-window binding. The renderer copies the primary back buffer only
 for one pending request. It releases its staging surfaces before forwarding
 the original presentation, then confirms the result against the same window
 generation. The requester encodes the sampled RGB data and returns a PNG with
-a capture ID, presentation time and source and output dimensions. A stalled,
-unsupported or lost renderer returns `no_frame`, and a minimized game window
-reports `no_frame` immediately because it cannot present a new frame. This path
-reads GPU contents and never falls back to desktop capture. Runtime qualification
+a capture ID, presentation time, `fresh: true` and source and output dimensions. A
+minimized window cannot present a new frame: when a fresh frame was captured in the same window
+binding within the last 5 minutes, the host re-encodes that last frame as an explicitly stale
+image with `fresh: false`, `stale: true`, `staleReason: "minimized"`, the original
+`capturedAtUnixMs`, the current `ageMs` and a new `captureId` that is never added to the capture
+receipt ledger; without such a frame it reports `no_frame`. A stale capture never issues a receipt
+and cannot satisfy `capture-status` or bind a gesture. A stalled, unsupported or lost renderer
+returns `no_frame`. This path reads GPU contents and never falls back to desktop capture. Runtime qualification
 on the production x86 host is recorded in the 2026-12-23 MCP acceptance evidence:
 capture returned 960x720 frames for a strict-scope consent-loaded city and for an
 8 km Sandbox city. The earlier v6 read-only and capture path is unchanged and

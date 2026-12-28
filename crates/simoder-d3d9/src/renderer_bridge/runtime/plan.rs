@@ -120,6 +120,12 @@ pub(crate) enum SelectionPlan {
         paths: BridgePaths,
         build: BuildPin,
     },
+    /// Rediscover packs for updated authorized mod roots without recompiling the active pack.
+    DiscoverPacks {
+        paths: BridgePaths,
+        build: BuildPin,
+        live_roots: Vec<(String, PathBuf)>,
+    },
     /// Rediscover packs and rebuild the active pack (cache invalidated).
     Refresh {
         active: Option<(String, Option<String>, PathBuf)>,
@@ -422,6 +428,22 @@ pub(crate) fn execute_plan(
                 generation,
                 packs: None,
                 mod_roots: None,
+            })
+        }
+        SelectionPlan::DiscoverPacks {
+            paths,
+            build,
+            live_roots,
+        } => {
+            let discovery = discover_packs(Some(&paths.standalone_root), &live_roots, &build);
+            for warning in &discovery.warnings {
+                emit_bridge_log(LogLevel::Warning, &format!("BRIDGE warning {warning}"));
+            }
+            Ok(ExecutedPlan::PacksOnly {
+                action: "refresh",
+                packs: discovery.packs,
+                clear_active: false,
+                mod_roots: Some(live_roots),
             })
         }
         SelectionPlan::Refresh {

@@ -13,6 +13,8 @@ const GATE: GateAddresses = GateAddresses {
     city_environment: 0xDDEE_FF11,
     city_environment_known: 0x2233_4455,
     render_alias_environment: 0x6677_8899,
+    instance_observed_environment: 0x4455_6677,
+    instance_accepted: 0x4455_667B,
     instance_reject_log: 0x3344_5566,
     city_reject_log: 0x7788_99AA,
 };
@@ -251,6 +253,8 @@ fn terrain_region_grid_scale_stub_is_gated_guarded_and_replays_the_clamp_cmp() {
         city_environment: 0x3000_0018,
         city_environment_known: 0x3000_001C,
         render_alias_environment: 0x3000_0020,
+        instance_observed_environment: 0x3000_0024,
+        instance_accepted: 0x3000_0028,
         instance_reject_log: 0,
         city_reject_log: 0,
     };

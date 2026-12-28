@@ -493,8 +493,8 @@ mod tests {
         let (slots, operands): (Vec<RegionSeam>, Vec<RegionSeam>) = rest
             .into_iter()
             .partition(|seam| seam.install_kind().is_slot());
-        assert_eq!(entries.len(), 12, "twelve procedure-entry seams");
-        assert_eq!(operands.len(), 38, "thirty-eight loader-patched seams");
+        assert_eq!(entries.len(), 14, "fourteen procedure-entry seams");
+        assert_eq!(operands.len(), 47, "forty-seven loader-patched seams");
         assert_eq!(slots, vec![RegionSeam::D3dxCompileShaderIat]);
         for seam in &entries {
             assert!(seam.is_procedure_entry());
@@ -515,7 +515,7 @@ mod tests {
             entries.len() + operands.len() + slots.len(),
             RegionSeam::VARIANTS.len()
         );
-        assert_eq!(RegionSeam::VARIANTS.len(), 51, "51 catalogued seams");
+        assert_eq!(RegionSeam::VARIANTS.len(), 62, "62 catalogued seams");
     }
 
     #[test]

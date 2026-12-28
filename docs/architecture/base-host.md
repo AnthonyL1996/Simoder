@@ -110,9 +110,13 @@ the contract shape and failure diagnostics.
 - Reload uses a separate staging host (`stage_mod_for_reload`) and a `ModReloadDraft` that
   accumulates native effects (app windows, keybinds, UI patches, region profiles, PROP commands)
   and commits them only on publication; a failed candidate does not replace the live generation.
-- Region-declaring mods fail closed on script hot reload (`REGION_HOT_RELOAD_REFUSED`): disabling
-  and re-enabling the mod (or restarting) applies a changed region declaration. The guard runs
-  before scripts are read, staged or executed so the live profile is preserved.
+- Region-declaring mods use hybrid live hot-reload (`evaluate_region_hot_reload` →
+  `RegionEnvironmentRegistry::commit_region_reload`): malformed or invalid declarations fail closed
+  before scripts are read, staged, or executed (`REGION_HOT_RELOAD_REFUSED`); valid declarations
+  apply live when no city is loaded or only session-safe parameters changed; and structural edits
+  to an active city keep the live city profile untouched while staging `pending_next_load`
+  (`REGION_RELOAD_PENDING_NEXT_LOAD`) for the next city load or return to menu. Full package
+  re-synthesis uses disable→enable or a restart.
 - `shutdown` stops the Base VM and its generation-owned resources; Base UI failure leaves runtime
   mods and the game running without that UI.
 

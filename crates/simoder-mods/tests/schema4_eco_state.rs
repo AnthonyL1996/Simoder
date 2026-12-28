@@ -1,15 +1,17 @@
-//! City-state forest (`0x1D52BE3E`) / soil (`0x28F896A4`) EcoMap derivation from the authored
-//! region `eco.png` crop (PO Swarzędz: in-city trees/ground material must match the region ED
-//! field outside the plot; absent eco keeps the stock `forest = 0` / `soil = 65534` defaults).
+//! City-state forest (`0x1D52BE3E`) / soil (`0x28F896A4`) / water-table (`0x0F92DC56`, mirrored
+//! into static water `0xF99E6CEA`) EcoMap derivation from the authored region `eco.png` crop
+//! (PO Swarzędz/Komorniki: in-city trees and grass `sqrt(soil × groundwater)` must match the
+//! region ED field outside the plot; absent eco keeps the stock `forest = 0` / `soil = 65534`
+//! defaults and authored water deposit masks).
 
 mod common;
 
 use common::schema4::*;
 use common::symbols::deposit_instance;
 use simoder_mods::schema4::{
-    ED_FIELD_SIDE, FOREST_STATE_LAYER_ID, SOIL_STATE_LAYER_ID, StateMap, SynthesisPlan,
-    TERRAIN_STATE_LAYER_ID, WATER_DEPTH_STATE_LAYER_ID, decode_state_prefix, eco_lane_to_state,
-    gunzip_state, plan_region,
+    ED_FIELD_SIDE, FOREST_STATE_LAYER_ID, SOIL_STATE_LAYER_ID, STATIC_WATER_STATE_LAYER_ID,
+    StateMap, SynthesisPlan, TERRAIN_STATE_LAYER_ID, WATER_DEPTH_STATE_LAYER_ID,
+    decode_state_prefix, eco_lane_to_state, gunzip_state, plan_region,
 };
 
 const REGION: &str = "eco-state";
@@ -104,10 +106,11 @@ fn layer(maps: &[StateMap], id: u32) -> &StateMap {
 }
 
 /// Swarzędz-like geometry: 32 km region, 4 km city at `(6144, 0)` (16 m/px, 1:1 eco crop). The
-/// authored eco field puts `soil = row-from-north`, `forest = column-from-west` inside the city's
-/// north-up crop (`rows 896..1152`, `cols 1280..1536`) and a decoy `[1, 2, 3]` elsewhere, with the
-/// on-disk rows written south-first. The state maps keep the on-disk south-first order (row 0 =
-/// south edge), columns west→east, scaled to the `0..=65534` state range; the other 31 layers are
+/// authored eco field puts `soil = row-from-north`, `forest = column-from-west`, `groundwater = 200`
+/// inside the city's north-up crop (`rows 896..1152`, `cols 1280..1536`) and a decoy `[1, 2, 3]`
+/// elsewhere, with the on-disk rows written south-first. The state maps keep the on-disk
+/// south-first order (row 0 = south edge), columns west→east, scaled to the `0..=65534` state
+/// range; the water-table and static-water layers follow the blue lane; the other layers are
 /// unchanged.
 #[test]
 fn authored_eco_derives_city_forest_and_soil_at_the_city_box() {
@@ -132,8 +135,12 @@ fn authored_eco_derives_city_forest_and_soil_at_the_city_box() {
     let maps = city_state_maps(&plan, CITY);
     let forest = layer(&maps, FOREST_STATE_LAYER_ID);
     let soil = layer(&maps, SOIL_STATE_LAYER_ID);
+    let water_table = layer(&maps, deposit_instance("deposit.water"));
+    let static_water = layer(&maps, STATIC_WATER_STATE_LAYER_ID);
     assert_eq!(forest.side, CROP as u32);
     assert_eq!(soil.side, CROP as u32);
+    assert_eq!(water_table.side, CROP as u32);
+    assert_eq!(static_water.side, CROP as u32);
     for south_row in 0..CROP {
         for col in 0..CROP {
             let index = south_row * CROP + col;
@@ -159,6 +166,15 @@ fn authored_eco_derives_city_forest_and_soil_at_the_city_box() {
     assert_eq!(forest.values[0], 0);
     assert_eq!(forest.values[128], 32_896);
     assert_eq!(forest.values[255], 65_534);
+    // Groundwater/water-table (blue lane 200 -> 51400) drives both the water-table layer and its
+    // static-water mirror, so city grass sqrt(soil x groundwater) equals the region ED field.
+    assert!(
+        water_table
+            .values
+            .iter()
+            .all(|value| *value == i32::from(eco_lane_to_state(200)))
+    );
+    assert_eq!(water_table.values, static_water.values);
     // Terrain/water depth stay the height-field derivation (flat 0 height -> depth 4880);
     // deposit layers keep the stock FULL default.
     assert!(
@@ -201,6 +217,20 @@ fn no_authored_eco_keeps_stock_forest_and_soil_defaults() {
     assert!(
         soil.values.iter().all(|value| *value == 65_534),
         "stock soil default 65534"
+    );
+    assert!(
+        layer(&maps, deposit_instance("deposit.water"))
+            .values
+            .iter()
+            .all(|value| *value == 65_534),
+        "stock water-table default 65534"
+    );
+    assert!(
+        layer(&maps, STATIC_WATER_STATE_LAYER_ID)
+            .values
+            .iter()
+            .all(|value| *value == 65_534),
+        "stock static-water default 65534"
     );
 }
 
@@ -245,5 +275,60 @@ fn flat_donor_eco_synthesizes_the_same_plan_as_absent_eco() {
     assert_eq!(
         without_plan, with_plan,
         "flat donor eco plan (ED + states) matches absent eco"
+    );
+}
+
+/// An authored water deposit mask no longer controls the city-state water-table layers when
+/// `eco.png` is present: the blue lane overrides `0x0F92DC56`/`0xF99E6CEA` so in-city grass
+/// matches the region ED field, while the mask still feeds the claim-card water rating (projected
+/// from the authored masks by `ClaimRatings::from_city`; see `schema4_deposits`).
+#[test]
+fn authored_water_mask_stays_the_claim_rating_but_eco_blue_lane_drives_the_state_water_layers() {
+    let _ = common::game_data::ensure_game_data();
+    let dir = tempfile::tempdir().expect("temp dir");
+    // 32 km region, 4 km city at (6144, 0): 1:1 crop; blue lane 200 inside the crop, 255 outside.
+    let eco = rgb8_png_with(ED_FIELD_SIDE, ED_FIELD_SIDE, |x, y| {
+        let north_row = (ED_FIELD_SIDE as usize - 1) - y as usize;
+        let col = x as usize;
+        if (896..1152).contains(&north_row) && (1280..1536).contains(&col) {
+            [180, 0, 200]
+        } else {
+            [255, 0, 255]
+        }
+    });
+    write_eco_state_mod(dir.path(), 32_768, 4096, Some((6144.0, 0.0)), Some(&eco));
+    // Declare the water deposit and author a mask whose mean would project to claim rating 1.
+    write(
+        dir.path(),
+        &format!("regions/{REGION}/cities/{CITY}/city.toml"),
+        format!(
+            "name = \"{CITY}\"\nnameKey = \"city.{CITY}.name\"\n\
+             descriptionKey = \"city.{CITY}.description\"\n\
+             widthMeters = 4096\nheightMeters = 4096\n\
+             rasterWidth = 1024\nrasterHeight = 1024\ndeposits = [\"city.deposits.water\"]\n"
+        )
+        .as_bytes(),
+    );
+    write(
+        dir.path(),
+        &format!("regions/{REGION}/cities/{CITY}/masks/water.png"),
+        &grayscale16_png_words(1024, 1024, &vec![15_000u16; 1024 * 1024]),
+    );
+    let region = only_region(dir.path());
+    let plan = plan_region(dir.path(), &region).expect("plan with eco and water mask");
+    let maps = city_state_maps(&plan, CITY);
+    let water_table = layer(&maps, deposit_instance("deposit.water"));
+    let static_water = layer(&maps, STATIC_WATER_STATE_LAYER_ID);
+    assert!(
+        water_table
+            .values
+            .iter()
+            .all(|value| *value == i32::from(eco_lane_to_state(200))),
+        "eco blue lane overrides the water deposit mask in the city water-table layer"
+    );
+    assert_eq!(water_table.values, static_water.values);
+    assert!(
+        !water_table.values.iter().any(|value| *value == 15_000),
+        "the authored mask never reaches the city state water layers when eco.png is present"
     );
 }

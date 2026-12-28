@@ -130,7 +130,7 @@ mod tests {
             super::super::MAX_OBSERVATION_RESPONSE_BYTES
         );
         let kinds = value["observation"]["kinds"].as_array().expect("kinds");
-        assert_eq!(kinds.len(), 5);
+        assert_eq!(kinds.len(), 6);
         assert!(kinds.iter().any(|kind| kind == "surface-lane"));
     }
 

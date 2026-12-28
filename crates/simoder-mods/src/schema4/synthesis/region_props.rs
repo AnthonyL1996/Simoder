@@ -75,7 +75,10 @@ use simoder_formats::{
 use thiserror::Error;
 
 use super::retail::RetailTemplate;
-use super::tiles::{F0_TILE_BYTES, PYRAMID_LEVELS, SHARED_TILE_GRID, TILES_PER_REGION, f0_pyramid};
+use super::tiles::{
+    EdTile, F0_TILE_BYTES, PYRAMID_LEVELS, SHARED_ED_GRID, SHARED_TILE_GRID, TILES_PER_REGION,
+    f0_pyramid,
+};
 
 /// Installed neutral region-property group (`0xC2A9C48F`).
 ///
@@ -114,6 +117,12 @@ pub const WATER_BOUNDS_INSTANCE: u32 =
 /// Water-bounds property hash (`0xC7394CF1`, 341 × Vector2).
 pub const WATER_BOUNDS_HASH: u32 =
     simoder_formats::symbol_dictionary::REGION_WATER_BOUNDS_PROPERTY_ID;
+/// Forest-map min/max instance (`59504252`, 341 × Vector2).
+pub const FOREST_BOUNDS_INSTANCE: u32 =
+    simoder_formats::symbol_dictionary::FOREST_MAP_MIN_MAX_PROP_INSTANCE;
+/// Forest-map min/max property hash (`0xEFE654C7`, 341 × Vector2).
+pub const FOREST_BOUNDS_HASH: u32 =
+    simoder_formats::symbol_dictionary::REGION_FOREST_MAP_MIN_MAX_PROPERTY_ID;
 /// Region descriptor field: region numeric id (String8).
 pub const DESCRIPTOR_REGION_ID_HASH: u32 =
     simoder_formats::symbol_dictionary::REGION_NUMERIC_ID_PROPERTY_ID;
@@ -208,6 +217,29 @@ fn set_scalar(
     Ok(())
 }
 
+fn set_vector2_array(
+    properties: &mut [Property],
+    instance: u32,
+    hash: u32,
+    values: Vec<Value>,
+) -> Result<(), RegionPropError> {
+    let property = properties
+        .iter_mut()
+        .find(|property| property.hash == hash)
+        .ok_or_else(|| RegionPropError::Malformed {
+            instance,
+            message: format!("property {instance:08X} is missing array field {hash:08X}"),
+        })?;
+    if property.prop_type != PropType::Vector2 || !matches!(property.kind, Kind::Array(_)) {
+        return Err(RegionPropError::Malformed {
+            instance,
+            message: format!("field {hash:08X} is not a Vector2 array"),
+        });
+    }
+    property.kind = Kind::Array(values);
+    Ok(())
+}
+
 fn remap_key_groups(properties: &mut [Property], retail: &RetailTemplate<'_>) {
     let groups = [
         (SHIPPED_REGION_GROUP, retail.region_group()),
@@ -281,6 +313,46 @@ pub fn water_bounds_payload(field: &[u16]) -> Vec<u8> {
             array_item_size: Some(8),
         },
     }])
+}
+
+/// Recompute the 341 forest-map min/max `Vector2` values (`0xEFE654C7`) from authored ED tiles.
+///
+/// Order follows `cTerrainSVT::MipXYToIndex`: finest mip first (mip 0 = 16×16 tiles, down to 1
+/// root tile), row-major inside each mip via [`SHARED_ED_GRID`]; each entry is
+/// `[min_g / 255, max_g / 255]` over the green channel (`(word >> 8) & 0xFF`) of the tile's
+/// payload words.
+///
+/// # Errors
+///
+/// Returns [`RegionPropError::Malformed`] if any expected ED pyramid tile is missing from
+/// `ed_tiles`.
+fn forest_bounds_values(ed_tiles: &[EdTile]) -> Result<Vec<Value>, RegionPropError> {
+    let tiles: std::collections::BTreeMap<u32, &EdTile> =
+        ed_tiles.iter().map(|tile| (tile.instance, tile)).collect();
+    let mut bounds = Vec::with_capacity(TILES_PER_REGION);
+    for mip in 0..PYRAMID_LEVELS {
+        let side = SHARED_ED_GRID.len() >> mip;
+        for row in &SHARED_ED_GRID[..side] {
+            for &tile_id in &row[..side] {
+                let instance = tile_id ^ mip as u32;
+                let tile = tiles.get(&instance).ok_or_else(|| RegionPropError::Malformed {
+                    instance: FOREST_BOUNDS_INSTANCE,
+                    message: format!("missing ED pyramid tile {instance:08X} at mip {mip}"),
+                })?;
+                let (mut min_g, mut max_g) = (u8::MAX, u8::MIN);
+                for word in tile.payload_words() {
+                    let g = ((word >> 8) & 0xFF) as u8;
+                    min_g = min_g.min(g);
+                    max_g = max_g.max(g);
+                }
+                bounds.push(Value::Vector2([
+                    f32::from(min_g) / f32::from(u8::MAX),
+                    f32::from(max_g) / f32::from(u8::MAX),
+                ]));
+            }
+        }
+    }
+    Ok(bounds)
 }
 
 /// Generate the flat-5696 water-bounds Vector2 table emitted when the region supplies no authored
@@ -447,6 +519,25 @@ pub fn try_patched_region_props(
     side_meters: u32,
     field: Option<&[u16]>,
 ) -> Result<Vec<(u32, Vec<u8>)>, RegionPropError> {
+    try_patched_region_props_with_eco(retail, side_meters, field, None)
+}
+
+/// Build the fifteen region property payloads for a Schema 4 identity, optionally rebuilding the
+/// forest-map min/max table (`59504252`) from the authored ED tiles.
+///
+/// When `ed_tiles` is `None`, the neutral CapeTrinity forest-map payload is preserved
+/// byte-for-byte.
+///
+/// # Errors
+///
+/// Returns [`RegionPropError`] when the installed game data lacks the required region-property
+/// resources or exposes a malformed payload.
+pub fn try_patched_region_props_with_eco(
+    retail: &RetailTemplate<'_>,
+    side_meters: u32,
+    field: Option<&[u16]>,
+    ed_tiles: Option<&[EdTile]>,
+) -> Result<Vec<(u32, Vec<u8>)>, RegionPropError> {
     let neutral = neutral_region_props()?;
     let mut out = Vec::with_capacity(neutral.len() + 1);
     for &(instance, ref payload) in neutral.iter() {
@@ -456,6 +547,16 @@ pub fn try_patched_region_props(
                 message: format!("neutral property parse failed: {error}"),
             })?;
         remap_key_groups(&mut properties.values, retail);
+        if instance == FOREST_BOUNDS_INSTANCE
+            && let Some(tiles) = ed_tiles
+        {
+            set_vector2_array(
+                &mut properties.values,
+                instance,
+                FOREST_BOUNDS_HASH,
+                forest_bounds_values(tiles)?,
+            )?;
+        }
         if instance == REGION_DESCRIPTOR_INSTANCE {
             set_scalar(
                 &mut properties.values,

@@ -273,7 +273,7 @@ height raster: a file `cities/<city>/height.png` or `cities/<city>/height.raster
 - **Orientation:** the authored `terrain.png` is **south-first** (row 0 = south edge), matching the
   engine city F0 sampler; region encoding keeps that row order for the 341 region F0 tiles and the
   water-bounds rebuild, and the city F0 crop is south-first. City-state EcoMap terrain,
-  water-depth, forest and soil layers keep the same **south-first** row order as F0/`eco.png`
+  water-depth, forest, soil and water-table layers keep the same **south-first** row order as F0/`eco.png`
   (a row-reversed terrain EcoMap renders the city mirrored against the region and breaks river
   continuity at the plot boundary); authored deposit masks and static water/oil base layers are
   copied unchanged (see [States](#synthesis-and-entry-plan)).
@@ -300,18 +300,23 @@ green grass colour, and on un-stamped region pages the raw ED forest lane is wha
 reads. A template intended as smooth grass without trees must keep `G=0`; the previous SuperFlat
 `(0,255,0)` value was fixed to donor `(255,0,255)`.
 
-**City-state forest/soil (`0x1D52BE3E` / `0x28F896A4`).** For synthesized (non-EP1) city states,
-authored `eco.png` also supplies the city's forest (green lane) and soil (red lane) EcoMaps: the
+**City-state forest/soil/water-table (`0x1D52BE3E` / `0x28F896A4` / `0x0F92DC56`).** For synthesized
+(non-EP1) city states, authored `eco.png` also supplies the city's forest (green lane), soil (red
+lane) and groundwater/water-table (blue lane) EcoMaps: the
 city's box is cropped from the fixed 2048² south-first field in the same south-first row order
 (columns stay west→east), finer eco pixels are downsampled to the
 16 m/px state grid (`side = extent / 16`; `k × k` 2×2 `sum / 4` passes for `k = 32768 / region
 extent`), and each lane byte `v` maps to `min(v × 257, 65534)` (`0 → 0`, `255 → 65534` — the same
 `0..=65534` scale as the stock soil `65534` / forest `0` defaults). The crop origin is the nearest
 eco pixel boundary to the city's west/north extent edge, so 16 m-aligned `[map]` positions crop
-exactly. Without `eco.png` — or with the flat donor `(255,0,255)`, which maps to `soil = 65534`,
-`forest = 0` — the synthesized maps keep the stock defaults; water, terrain, deposits and static
-layers are unchanged. EP1 Confluence-matched bootstrap states keep their retail forest/soil maps
-(the rewrite does not override them).
+exactly. The blue lane supplies the water-table (`0x0F92DC56`) and static-water (`0xF99E6CEA`) state
+maps, so in-city grass `sqrt(soil × groundwater)` matches the region ED field outside the plot;
+authored water deposit masks still drive the claim-card water rating (`ClaimRatings::from_city`)
+and reach the state water layers only when `eco.png` is absent. Without `eco.png` — or with the
+flat donor `(255,0,255)`, which maps to `soil = 65534`, `forest = 0`, `groundwater = 65534` — the
+synthesized maps keep the stock defaults; terrain, coal/ore/oil deposits and the other static
+layers are unchanged. EP1 Confluence-matched bootstrap states keep their retail
+forest/soil/water maps (the rewrite does not override them).
 
 ## Rule ids
 
@@ -427,7 +432,7 @@ below are canonical symbols in the same single-owner module.
 | `city.deposits.coal` | deposit map | state map `deposit.coal` (`0xD779C976`) |
 | `city.deposits.ore` | deposit map | state map `deposit.ore` (`0xD74AF22B`) |
 | `city.deposits.oil` | deposit map | state map `deposit.oil` (`0x76D10FF2`) |
-| `city.deposits.water` | deposit map | state map `deposit.water` (`0x0F92DC56`) |
+| `city.deposits.water` | deposit map | claim-card water rating; state water-table layer `0x0F92DC56` when `eco.png` is absent (with `eco.png`, `0x0F92DC56`/`0xF99E6CEA` follow the blue groundwater lane) |
 | `ui.thumb` | UI image | synthesis-owned (retail `2F7D0004:0:<fnv1(template_rule)>`) |
 | `ui.isometricMap` | UI image | synthesis-owned (same family) |
 | `ui.loadingBackdrop` | UI image | synthesis-owned (same family) |
@@ -1145,16 +1150,18 @@ yMeters = 2048.0           # authored anchor point Y; by default the point is th
   in-memory claim-overlay city row. The claim overlay installs an ES5 adapter (`simoder-d3d9`
   `region_engine::map_icon_scale`) in the launcher UI that wraps
   `simcity.cMyGamesUIHandler.DrawRegionMap` and patches only map instances whose template name has
-  a footprint row (`CreateCityIcon`). A marker whose width and height footprints are both at or
-  below the vanilla `0.125` (a 2048 m city in a 16384 m region, or anything smaller) keeps the
-  retail `100x64` marker untouched: retail art, full opacity, no hover or selection behaviour
-  (PO decision for). Above `0.125` on either axis the marker is sized in exact proportion
-  to its real footprint in the region on both axes: the target is
+  a footprint row (`CreateCityIcon`). Every marker with a **positive** width and height footprint
+  is sized in exact proportion to its real footprint in the region on both axes: the target is
   `round(mTargetWidth * widthFraction)` by `round(mTargetHeight * heightFraction)`, with no
-  retail anchor. An 8192 m city fills an 8192 m region (100%) and covers the whole `1000x562`
-  region map; the same city in a 16384 m region (50%) is `500x281`, in a 32768 m region (25%)
+  retail anchor, floor or `0.125` cutoff (the 2026-12-22 `0.125` cutoff was removed on
+  2026-12-25: in a 32768 m region the 4096 m city fraction is exactly `0.125`, so the cutoff drew
+  the 4x4 Swarzędz/Luboń plates at the same retail `100x64` size as the 2x2 Suchy Las/Komorniki
+  plates). An 8192 m city fills an 8192 m region (100%) and covers the whole `1000x562` region
+  map; the same city in a 16384 m region (50%) is `500x281`, in a 32768 m region (25%)
   `250x141`; a 4096 m city in an 8192 m region (50%) is `500x281`, in a 16384 m region (25%)
-  `250x141`. Non-square cities/regions scale each axis independently (a mixed `0.125 x 0.5`
+  `250x141`, in a 32768 m region (12.5%) `125x70`; a 2048 m city in a 32768 m region (6.25%) is
+  `63x35` (so the 4x4 plate is twice the linear size of the 2x2 plate and the 8x8 plate is the
+  largest). Non-square cities/regions scale each axis independently (a mixed `0.125 x 0.5`
   footprint is `125x281`). A zero footprint on either axis (or a non-positive effective target,
   after the map target falls back to the 1280x720 isometric template) keeps the retail `100x64`
   marker and skips custom art, opacity and selection behaviour.
@@ -1194,8 +1201,9 @@ yMeters = 2048.0           # authored anchor point Y; by default the point is th
   host artwork are dimmed; retail, abandoned, Great Works, mod-supplied and fallback markers keep
   full opacity. When a custom-art marker's city is selected, the marker image is hidden
   (`CUSTOM_ICON_SELECTED_OPACITY = 0.0`) and the selected city's `<template>_<uid>_Zoom` slice is
-  enlarged to the marker's footprint target (8k 1000x562, 0.5 500x281, 0.25 250x141; the same
-  aspect stretch as the marker) and centred on it (with the same full-region alignment
+  enlarged to the marker's footprint target (1.0 1000x562, 0.5 500x281, 0.25 250x141, 0.125
+  125x70, 0.0625 63x35; the same aspect stretch as the marker) and centred on it (with the same
+  full-region alignment
   offset), so only the city isometric projection is visible; leaving the selection restores the
   marker at idle opacity. Retail/fallback/mod/opt-out markers keep the retail 250x175 zoom slice
   and are never hidden.
@@ -1705,8 +1713,9 @@ paths. Native module loading for schema-2/3 mods is unchanged.
 
 The discovery fingerprint for a Schema 4 mod is a bounded tree digest over `mod.toml` plus the
 sorted source files (regular files only; symlinks/reparse points refused; ≤2048 files,
-≤256 MiB), so edits show up as pending changes; T9 still refuses hot-reloading a region-declaring
-mod until region reload lands.
+≤256 MiB), so edits show up as pending changes and trigger hybrid live hot-reload (session-safe
+edits apply live; structural active-city edits stage `pending_next_load`; malformed declarations
+fail closed with `REGION_HOT_RELOAD_REFUSED`).
 
 ## Loader behaviour and mount preparation
 
@@ -1750,11 +1759,14 @@ allocation pins stay so re-enabling restores the same identity, and region saves
 Ordinary mod toggles do not re-run the declaration pass. The region-scoped Mods modal's per-region
 override still gates scripts/raw resources only; declarations follow the global enabled set.
 
-Editing a mounted schema-4 tree's *script* still uses the hot-reload guard: the mod script watcher
-refuses a Luau generation reload of any mod that declares a region (schema-4 `mod.toml` or legacy
-`region.toon`) with the named reason `REGION_HOT_RELOAD_REFUSED`, so the declared profile is never
-pruned and dimensions never silently fall back to vanilla. Disable→enable (or a restart) applies an
-edited declaration; the full behaviour matrix is in the
+Editing a mounted schema-4 tree's *script* or declaration uses the hybrid live hot-reload path
+(`evaluate_region_hot_reload` → `RegionEnvironmentRegistry::commit_region_reload`): malformed
+declarations fail closed before staging with `REGION_HOT_RELOAD_REFUSED`; valid declarations with
+no active city or session-safe edits apply live without pruning declared profiles; and structural
+edits to a currently loaded city keep the live city profile untouched while staging
+`pending_next_load` (`REGION_RELOAD_PENDING_NEXT_LOAD`) for the next city load or return to menu.
+Disable→enable (or a restart) re-runs full package synthesis and template remounting; the full
+behaviour matrix is in the
 [authoring guide hot-reload matrix](../guides/region-authoring.md#hot-reload-matrix-t9). The
 installed `region.toon` carriers remain supported by the legacy path until migrated; the schema-4
 path never reads legacy declarations.
@@ -1823,7 +1835,13 @@ a SimCity installation).
 
 ## Not implemented in v1 (explicit limits)
 
-- ED lane derivation from schema-4 layers (all 341 ED tiles carry the flat donor payload).
+- Authored `eco.png` (`2048²` RGB8) now drives all 341 ED pyramid tiles (`0x03E421ED`), the
+  per-city forest/soil EcoMap layers, and the region `59504252` (`forestMapMinMax` / `0xEFE654C7`)
+  culling LUT (absent `eco.png` preserves the neutral CapeTrinity zero table and donor ED fill).
+  Authored `[[rail]]` intersecting a city plot relocates and rotates `RAIL_PORTAL_ID`
+  (`0xA30B4F58`) onto the city-local rail entry; multi-city and mapped regions without
+  `routes.toml` synthesize Tier R1 plot anchors (`0x8C9C3F0F`) in `region.state` and `N` low-UID
+  CityBoxes (`0xEAD38A03`) per city state (preserving shipped single-city donor byte parity).
 - Derived F0 terrain synthesis when `terrain.png` is absent (derived artifact recorded, no F0
   entries; city F0 entries fall back to the flat `5696` field); derived control/normal map
   synthesis (artifacts recorded, no derived entries).
@@ -1861,12 +1879,17 @@ a SimCity installation).
   region site-0), so region cluster markers cannot feed the region view; road-authored region
   site-0 states now carry `0x8C9C3F0F` plot anchors (uid = city uid) and plot auxiliaries as a
   parity prerequisite for the native anchor graph / region-view plot targets (R5; see
-  ignored investigation evidence §6). Their effect on native city selection
-  and F0 matching is not established; the PO R5 stock-size box and hard terrain cut remain open
-  — R6c's per-city anchor `z` (MetaData `map.cities[].z`) and region-spaced `DATA_VIEW` are
-  parity changes and do **not** show the stock 2 km selected-city box or the border cut fixed
-  (the box remains native plot-footprint sizing)
-  (ignored investigation evidence). Synthesized road cities
+  ignored investigation evidence §6). The native region-view plot border/hover/pick box
+  (`SC::cToolRegion::CreateRegionUnitBorderEffects`, guest `0x100b905c0`) is the region EcoGame's
+  single retail 2 km `PlayArea` transformed by the anchor's world transform, so the host now
+  carries each city's real footprint as the anchor's uniform scale: `max(box_half_x,
+  box_half_y) / 1024` (`2 km` 1.0, `4 km` 2.0, `8 km` 4.0, `32 km` 16.0) with
+  `UNIT_FLAG_SCALE` only when the scale is not 1.0, so 2 km anchors stay byte-identical to the
+  retail record. Shared-plot anchors (5×2 km Confluence shape) stay scale 1.0. Live confirmation
+  of the drawn border/hover box and click footprint on a rebuilt DLL is still required — the
+  native border effect must honour the source-transform scale, and the hard terrain cut at city
+  borders remains native; R6c's per-city anchor `z` (MetaData `map.cities[].z`) and
+  region-spaced `DATA_VIEW` are separate parity changes. Synthesized road cities
   emit CityBox ×N; an authored `city.egb` is rejected by the validator (`disallowed-egb`), so
   no mod-supplied state can carry its own CityBox units. `plan_region`/mount still emit
   `UnitOptions::minimal()` (no C2/R2); selecting `full()` is a separate change with live proof.
@@ -1887,8 +1910,12 @@ a SimCity installation).
   (`UnitOptions::minimal()`); `UnitOptions::full()` is a library/offline-verifier option.
 - Locale fallback completeness (missing locale keys are not an error); the locale table only merges
   what is authored.
-- Save compatibility/migration (ADR-0005); region reload / hot reload of region-declaring mods
-  (— T9 refuses it with `REGION_HOT_RELOAD_REFUSED`); failure surfacing in the Mods list (T7) is implemented (`Simoder-Base` `f5e3546`/`5d3c4de` — `FAILED` badge + reason, `regionFailures` fallback card);
+- Save compatibility/migration (ADR-0005); hybrid live hot-reload of region-declaring mods is
+  implemented (fail-closed `REGION_HOT_RELOAD_REFUSED` on invalid declarations, live apply when no
+  active city or session-safe, `REGION_RELOAD_PENDING_NEXT_LOAD` staging on structural active-city
+  edits; full mounted package re-synthesis uses disable→enable or restart); failure surfacing in
+  the Mods list (T7) is implemented (`Simoder-Base` `f5e3546`/`5d3c4de` — `FAILED` badge + reason,
+  `regionFailures` fallback card);
   examples (T10, in `Simoder-Mod-Examples`); OpenSCP import/export (T12). The validator surfaces are
   complete: loader, CLI (`simoder-convert inspect`) and host-side MCP (`simoder-authoring-mcp`).
 

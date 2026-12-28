@@ -71,9 +71,27 @@ impl CrashReport {
                 "Faulting Thread: {} | Exception: {:#010X} ({label}) @ {:#010X}\n",
                 ctx.faulting_thread_id, ctx.raw_exception_code, ctx.exception_address
             ));
+            match (ctx.access_kind, ctx.access_target_address) {
+                (Some(kind), Some(addr)) => {
+                    let kind_str: &'static str = kind.into();
+                    out.push_str(&format!("Access Violation: {kind_str} @ {addr:#010X}\n"));
+                }
+                (Some(kind), None) => {
+                    let kind_str: &'static str = kind.into();
+                    out.push_str(&format!("Access Violation: {kind_str}\n"));
+                }
+                (None, Some(addr)) => {
+                    out.push_str(&format!("Access Violation: unknown @ {addr:#010X}\n"));
+                }
+                (None, None) => {}
+            }
             out.push_str(&format!(
                 "Registers: EIP={:#010X} ESP={:#010X} EBP={:#010X}\n",
                 ctx.eip, ctx.esp, ctx.ebp
+            ));
+            let [eax, ebx, ecx, edx, esi, edi] = ctx.gpr;
+            out.push_str(&format!(
+                "Registers (GPR): EAX={eax:#010X} EBX={ebx:#010X} ECX={ecx:#010X} EDX={edx:#010X} ESI={esi:#010X} EDI={edi:#010X}\n"
             ));
         }
         if let Some(unwind) = self.unwind_completeness {

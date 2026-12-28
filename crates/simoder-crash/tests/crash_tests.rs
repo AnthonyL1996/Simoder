@@ -340,3 +340,65 @@ fn coordinator_enforces_stack_overflow_fallback_full_dump_consent_window_actions
         .count();
     assert_eq!(retained_json_count, MAX_RETAINED_CRASH_REPORTS);
 }
+
+#[test]
+fn shareable_text_includes_gpr_and_access_violation_details_when_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = CrashHandlerCoordinator::new(
+        dir.path().join("crashes"),
+        dir.path().join("fallback_crashes"),
+        dir.path().join("logs"),
+        SymbolCatalog::with_retail_defaults(),
+    );
+
+    let mut ctx = sample_exception_context(ExceptionCode::AccessViolation, 0x0056_21BF);
+    ctx.access_kind = Some(MemoryAccessKind::Read);
+    ctx.access_target_address = Some(0x41D8_0604);
+    ctx.gpr = [
+        0x1111_2222,
+        0x2222_3333,
+        0x3333_4444,
+        0x4444_5555,
+        0x5555_6666,
+        0x6666_7777,
+    ];
+
+    let req_with_av = FaultCaptureRequest {
+        classification: FaultClassification::NativeFatal {
+            code: ExceptionCode::AccessViolation,
+        },
+        context: ctx.clone(),
+        raw_return_addresses: vec![],
+        unwind: UnwindCompleteness::DamagedStackPointer,
+        loaded_modules: vec![],
+        notes: String::new(),
+        log_tail: vec![],
+    };
+    let text = coordinator
+        .capture_fault(&req_with_av)
+        .unwrap()
+        .to_shareable_text()
+        .unwrap();
+    assert!(text.contains("Access Violation: read @ 0x41D80604"));
+    assert!(text.contains(
+        "Registers (GPR): EAX=0x11112222 EBX=0x22223333 ECX=0x33334444 EDX=0x44445555 ESI=0x55556666 EDI=0x66667777"
+    ));
+    validate_shareable_redaction(&text).unwrap();
+
+    ctx.access_kind = None;
+    ctx.access_target_address = None;
+    let req_without_av = FaultCaptureRequest {
+        context: ctx,
+        ..req_with_av
+    };
+    let text_no_av = coordinator
+        .capture_fault(&req_without_av)
+        .unwrap()
+        .to_shareable_text()
+        .unwrap();
+    assert!(!text_no_av.contains("Access Violation:"));
+    assert!(text_no_av.contains(
+        "Registers (GPR): EAX=0x11112222 EBX=0x22223333 ECX=0x33334444 EDX=0x44445555 ESI=0x55556666 EDI=0x66667777"
+    ));
+    validate_shareable_redaction(&text_no_av).unwrap();
+}

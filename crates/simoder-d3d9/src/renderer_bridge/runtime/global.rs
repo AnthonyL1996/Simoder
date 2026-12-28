@@ -28,12 +28,17 @@ use super::ProgramRef;
 use super::authorization::{
     BridgePaths, ModRootProvider, live_mod_roots, live_mod_roots_with_warnings,
 };
-use super::core::{BridgeCore, PendingOrigin};
+use super::core::BridgeCore;
 use super::plan::{execute_plan, run_validate};
 use crate::pe::BuildAssessment;
 
 /// Global bridge core; short critical sections only.
 static CORE: OnceLock<Mutex<BridgeCore>> = OnceLock::new();
+/// Serializes `authorization_tick` across the game/UI mod-sync lane and the hot-reload watcher
+/// thread without blocking the render thread (`CORE` is only held for short reads/commits).
+static AUTHORIZATION_LOCK: Mutex<()> = Mutex::new(());
+/// Maximum discovery retries inside one `authorization_tick` when live roots mutate mid-scan.
+const MAX_AUTHORIZATION_PASSES: usize = 4;
 /// Whether a bridge core has been installed (bootstrap); avoids locking for disabled creation.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// Lock-free Present fast-path flag: true while a pending generation awaits Present.
@@ -219,39 +224,83 @@ pub(crate) fn active_pack_identity() -> Option<(String, PathBuf)> {
     with_core(|core| core.active_identity())
 }
 
-/// Reconcile live mod authorization and re-discover when the authorized roots changed (watcher tick).
+/// Reconcile live mod authorization and re-discover packs when the authorized roots changed.
+///
+/// Called on both the watcher thread and the game/UI mod-sync lane before `onEnable`/`onDisable`.
+/// Calls are serialized by `AUTHORIZATION_LOCK` so a concurrent watcher pass cannot overwrite or
+/// drop freshly authorized packs before `onEnable` selects them. Discovery runs off `CORE` and
+/// updates only the pack catalogue and committed roots without invalidating or recompiling an
+/// already-active pack.
 ///
 /// Reconciliation runs on every tick, even when the live roots equal the last committed roots, so a
-/// retried Clear or a pending unauthorized target is never stranded. The roots are only advanced by
-/// a successful refresh commit; a failed refresh therefore keeps `mod_roots_changed` true and is
-/// retried on a later tick.
+/// retried Clear or a pending unauthorized target is never stranded. Roots advance only when the
+/// discovered snapshot still matches the current live authorization; if roots mutate mid-scan,
+/// discovery retries up to `MAX_AUTHORIZATION_PASSES` times before deferring to the next tick.
 pub(crate) fn authorization_tick() {
-    let Ok(live) = live_roots_for_global() else {
-        return;
-    };
-    let changed = with_core(|core| {
-        let changed = core.mod_roots_changed(&live);
-        core.reconcile_authorization(&live);
-        changed
-    });
-    if !changed {
-        return;
+    let _serial = AUTHORIZATION_LOCK.lock();
+    let mut logged_begin = false;
+    for _ in 0..MAX_AUTHORIZATION_PASSES {
+        let Ok(live) = live_roots_for_global() else {
+            return;
+        };
+        let prepared: Result<_, String> = with_core(|core| {
+            let changed = core.mod_roots_changed(&live);
+            core.reconcile_authorization(&live);
+            if !changed {
+                return Ok(None);
+            }
+            let plan = core.prepare_authorization_discovery(live.clone())?;
+            Ok(Some(plan))
+        });
+        let plan = match prepared {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return,
+            Err(error) => {
+                emit_bridge_log(
+                    LogLevel::Warning,
+                    &format!("BRIDGE authorization-changed refresh-failed reason={error}"),
+                );
+                return;
+            }
+        };
+        if !logged_begin {
+            emit_bridge_log(LogLevel::Info, "BRIDGE authorization-changed refresh=begin");
+            logged_begin = true;
+        }
+        let executed = match execute_plan(plan, default_compiler()) {
+            Ok(executed) => executed,
+            Err(error) => {
+                with_core(|core| core.record_error(&format!("refresh-rejected: {error}")));
+                emit_bridge_log(
+                    LogLevel::Warning,
+                    &format!("BRIDGE authorization-changed refresh-failed reason={error}"),
+                );
+                return;
+            }
+        };
+        let Ok(live_after) = live_roots_for_global() else {
+            return;
+        };
+        if live_after != live {
+            with_core(|core| core.reconcile_authorization(&live_after));
+            continue;
+        }
+        let applied = with_core(|core| {
+            core.reconcile_authorization(&live_after);
+            core.commit_authorization_discovery(executed, &live_after)
+        });
+        if applied {
+            emit_bridge_log(
+                LogLevel::Info,
+                "BRIDGE authorization-changed refresh=applied",
+            );
+            return;
+        }
     }
-    emit_bridge_log(LogLevel::Info, "BRIDGE authorization-changed refresh=begin");
-    match refresh_packs_with_origin(None, PendingOrigin::Authorization) {
-        Ok((_, true)) => emit_bridge_log(
-            LogLevel::Info,
-            "BRIDGE authorization-changed refresh=applied",
-        ),
-        Ok((_, false)) => emit_bridge_log(
-            LogLevel::Info,
-            "BRIDGE authorization-changed refresh=deferred",
-        ),
-        Err(error) => emit_bridge_log(
-            LogLevel::Warning,
-            &format!("BRIDGE authorization-changed refresh-failed reason={error}"),
-        ),
-    }
+    emit_bridge_log(
+        LogLevel::Info,
+        "BRIDGE authorization-changed refresh=deferred",
+    );
 }
 
 /// Stage an automatic hot-reload Clear when the active pack disappeared; only while `expected_pack_id`
@@ -390,49 +439,11 @@ pub(crate) fn reload_active(owner: Option<&str>) -> Result<Value, String> {
 
 /// Rediscover packs and recompile the active pack after invalidating its cache (manual action).
 pub(crate) fn refresh_packs(owner: Option<&str>) -> Result<Value, String> {
-    refresh_packs_with_origin(owner, PendingOrigin::Manual).map(|(status, _)| status)
-}
-
-/// Shared manual/automatic refresh implementation. Automatic refresh defers to a manual pending
-/// generation and commits only if the active generation is unchanged; its root/pack update is
-/// applied together with the generation so a deferred refresh retries on the next watcher tick.
-fn refresh_packs_with_origin(
-    owner: Option<&str>,
-    origin: PendingOrigin,
-) -> Result<(Value, bool), String> {
     let live = live_roots_for_global()?;
-    if origin == PendingOrigin::Manual {
-        let plan = with_core(|core| {
-            core.reconcile_authorization(&live);
-            core.prepare_refresh(owner)
-        })?;
-        let executed = match execute_plan(plan, default_compiler()) {
-            Ok(executed) => executed,
-            Err(error) => {
-                with_core(|core| core.record_error(&format!("refresh-rejected: {error}")));
-                return Err(error);
-            }
-        };
-        let status = with_core(|core| core.commit_executed(executed))?;
-        return Ok((status, true));
-    }
-    let prepared = with_core(
-        |core| -> Result<
-            Option<(super::plan::SelectionPlan, Option<super::core::ActiveToken>)>,
-            String,
-        > {
-            core.reconcile_authorization(&live);
-            if core.has_manual_pending() {
-                return Ok(None);
-            }
-            let expected_active = core.active_token();
-            let plan = core.prepare_refresh(owner)?;
-            Ok(Some((plan, expected_active)))
-        },
-    )?;
-    let Some((plan, expected_active)) = prepared else {
-        return Ok((status_json(), false));
-    };
+    let plan = with_core(|core| {
+        core.reconcile_authorization(&live);
+        core.prepare_refresh(owner)
+    })?;
     let executed = match execute_plan(plan, default_compiler()) {
         Ok(executed) => executed,
         Err(error) => {
@@ -440,22 +451,14 @@ fn refresh_packs_with_origin(
             return Err(error);
         }
     };
-    // Re-resolve and reconcile before the automatic commit so a revocation during compilation
-    // cannot publish a stale Active target; commit_authorization_refresh also re-checks the
-    // active generation and any manual pending generation under the lock.
+    // Serialize the post-compile live-root check and commit against `authorization_tick` without
+    // holding `AUTHORIZATION_LOCK` across off-lock HLSL compilation.
+    let _serial = AUTHORIZATION_LOCK.lock();
     let live_after = live_roots_for_global()?;
-    let applied = with_core(|core| {
+    with_core(|core| {
         core.reconcile_authorization(&live_after);
-        core.commit_authorization_refresh(executed, &expected_active)
-    });
-    let status = status_json();
-    if !applied {
-        emit_bridge_log(
-            LogLevel::Info,
-            "BRIDGE authorization-changed refresh=deferred-manual-or-changed",
-        );
-    }
-    Ok((status, applied))
+        core.commit_manual_refresh(executed, &live_after)
+    })
 }
 
 /// Validate one discovered pack without activating it. Pack I/O, HLSL compilation and cache I/O

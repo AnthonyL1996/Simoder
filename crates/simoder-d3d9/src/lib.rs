@@ -48,6 +48,9 @@
 //!   `SimoderModule_SetDiagnosticSeamsV1`, lets a separately installed diagnostic mod arm renderer
 //!   layer-scaling overrides, native hook profiling and the generic render-target capture seam; the
 //!   host is inert until an admitted mod arms a seam and disarms on owner teardown.
+//!   `win32_interaction_seam` adds the opt-in v1 native click/drag probe seam; it stays unavailable
+//!   without the exact `SIMODER_INTERACTION_SEAM=probe` opt-in, a verified retail build and pinned
+//!   target resolution.
 //!
 //! The crate is `#![deny(unsafe_code)]`; FFI boundaries are isolated in the dedicated C adapter and
 //! audited Win32 modules. The MCP protocol, transport and tool registry, developer CLIs and example
@@ -122,6 +125,8 @@ mod shared_limits;
 pub mod ui_patch_host;
 /// Configurable UI sync timer policy for the Win32 window dispatch loop.
 pub(crate) mod ui_sync_limits;
+/// Retail `SC::cVehiclePathPool::Resize` (`0x0089FFB0`) heap pointer-relocation stability fix.
+mod vehicle_path_pool_fix;
 pub mod vftable;
 #[cfg(all(windows, not(test)))]
 pub(crate) mod win32_console;
@@ -142,6 +147,9 @@ pub(crate) mod win32_eawebkit_debuglog_hook;
 mod win32_eawebkit_inspector;
 #[cfg(all(windows, not(test)))]
 mod win32_game_operations;
+/// Opt-in v1 native click/drag interaction seam (build-pinned, fail-closed, probe only).
+#[cfg(any(test, all(windows, target_arch = "x86")))]
+mod win32_interaction_seam;
 
 #[cfg(windows)]
 mod diagnostic_seams;

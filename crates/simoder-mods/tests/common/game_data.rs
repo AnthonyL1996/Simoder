@@ -455,6 +455,17 @@ fn synthetic_region_prop_payload(instance: u32) -> Vec<u8> {
             encoding: PropertyEncoding::default(),
         });
     }
+    if instance == symbol_dictionary::FOREST_MAP_MIN_MAX_PROP_INSTANCE {
+        values.push(Property {
+            hash: symbol_dictionary::REGION_FOREST_MAP_MIN_MAX_PROPERTY_ID,
+            prop_type: PropType::Vector2,
+            kind: Kind::Array(vec![Value::Vector2([0.0, 0.0]); 341]),
+            encoding: PropertyEncoding {
+                flags: 0,
+                array_item_size: Some(8),
+            },
+        });
+    }
     let claimed_count = values.len() as u32;
     PropertyFile {
         values,

@@ -685,8 +685,222 @@ impl RoadNetwork {
         self.city_segments([0.0, 0.0])
     }
 
+    /// City-local rail segments (`point - origin`) from every route whose mode is
+    /// [`TransportMode::Rail`]. Road segments are never included.
+    pub fn city_rail_segments(&self, origin: [f32; 2]) -> Vec<RoadSegment2> {
+        let mut out = Vec::new();
+        for route in &self.routes {
+            if route.mode != TransportMode::Rail {
+                continue;
+            }
+            for pair in route.points.windows(2) {
+                let start = self.points[pair[0] as usize];
+                let end = self.points[pair[1] as usize];
+                out.push(RoadSegment2 {
+                    start: [start[0] - origin[0], start[1] - origin[1]],
+                    end: [end[0] - origin[0], end[1] - origin[1]],
+                    entry_id: route.entry_id,
+                });
+            }
+        }
+        out
+    }
+
+    /// Placement `(position, rotation)` for the local rail portal on the authored rail network.
+    ///
+    /// Scans every [`TransportMode::Rail`] route segment, clips it in 2D to the city plot
+    /// `[-hx, hx] x [-hy, hy]` (Liang-Barsky), and picks the boundary entry point when the rail
+    /// crosses the plot border, or the point nearest the border when the whole segment lies
+    /// inside. The returned position is city-local `[x, y, z]` with `z` linearly interpolated
+    /// along the segment; the rotation is the outward-tangent matrix
+    /// `[oy, -ox, 0, ox, oy, 0, 0, 0, 1]` (det `+1`). Returns `None` when no rail segment
+    /// intersects the plot or the segment has zero length.
+    pub fn rail_portal_placement(
+        &self,
+        origin: [f32; 2],
+        city_half: [f32; 2],
+    ) -> Option<([f32; 3], [f32; 9])> {
+        let hx = city_half[0];
+        let hy = city_half[1];
+        if !(hx.is_finite() && hy.is_finite() && hx > 0.0 && hy > 0.0) {
+            return None;
+        }
+        let mut best: Option<([f32; 3], [f32; 9])> = None;
+        for route in &self.routes {
+            if route.mode != TransportMode::Rail {
+                continue;
+            }
+            for pair in route.points.windows(2) {
+                let a = self.points[pair[0] as usize];
+                let b = self.points[pair[1] as usize];
+                let p0 = [a[0] - origin[0], a[1] - origin[1], a[2]];
+                let p1 = [b[0] - origin[0], b[1] - origin[1], b[2]];
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let len = dx.hypot(dy);
+                if len <= 1e-9 {
+                    continue;
+                }
+                let Some((t0, t1)) = clip_segment_to_rect(p0[0], p0[1], p1[0], p1[1], hx, hy)
+                else {
+                    continue;
+                };
+                let (t, outward) = if t0 > 0.0 {
+                    (t0, (-dx / len, -dy / len))
+                } else if t1 < 1.0 {
+                    (t1, (dx / len, dy / len))
+                } else {
+                    let e0 = (hx - p0[0].abs()).min(hy - p0[1].abs());
+                    let e1 = (hx - p1[0].abs()).min(hy - p1[1].abs());
+                    let chosen_t = if e0 <= e1 { t0 } else { t1 };
+                    let cx = p0[0] + chosen_t * dx;
+                    let cy = p0[1] + chosen_t * dy;
+                    let (mut ox, mut oy) = (dx / len, dy / len);
+                    if ox * cx + oy * cy < 0.0 {
+                        ox = -ox;
+                        oy = -oy;
+                    }
+                    (chosen_t, (ox, oy))
+                };
+                let px = p0[0] + t * dx;
+                let py = p0[1] + t * dy;
+                let pz = p0[2] + t * (p1[2] - p0[2]);
+                let (ox, oy) = outward;
+                let rot = [oy, -ox, 0.0, ox, oy, 0.0, 0.0, 0.0, 1.0];
+                let candidate = ([px, py, pz], rot);
+                let replace = match best {
+                    None => true,
+                    Some((prev, _)) => {
+                        let prev_edge = (hx - prev[0].abs()).min(hy - prev[1].abs());
+                        let cur_edge = (hx - px.abs()).min(hy - py.abs());
+                        cur_edge < prev_edge
+                    }
+                };
+                if replace {
+                    best = Some(candidate);
+                }
+            }
+        }
+        best
+    }
+
     /// Outward-tangent rotation for a RoadPortal or edge marker at `portal_local` (city-local
     /// coordinates). Returns `None` when no portal-attachable segment exists.
+    /// Place native interchange markers (`0x30360939`) for every Vanilla-style `3 × stub`
+    /// (`0x7BCA0112`) T-prefab whose stem terminates within `600.0 m` of the city box border
+    /// centered at `origin` with half-extents `city_half`.
+    ///
+    /// Matches retail Rockyway Ridge (`region 121`, city `1029`): each marker sits `40.0 m` back
+    /// from the stem's outer endpoint `P` (`88.0 m` from the shared 3-way `stub` junction `C`)
+    /// at the stem's elevation, rotated with row 1 (`+Y`) pointing back toward the highway
+    /// (`-stem_dir`).
+    pub fn interchange_marker_placements(
+        &self,
+        origin: [f32; 2],
+        city_half: [f32; 2],
+    ) -> Vec<([f32; 3], [f32; 9])> {
+        const STUB_ENTRY_ID: u32 = 0x7BCA_0112;
+        const MARKER_BACK_FROM_PORTAL_METERS: f32 = 40.0;
+        const MAX_OUTSIDE_BORDER_METERS: f32 = 20_000.0;
+
+        let hx = city_half[0];
+        let hy = city_half[1];
+        if !(hx.is_finite() && hy.is_finite() && hx > 0.0 && hy > 0.0) {
+            return Vec::new();
+        }
+        // Find unique 3-way stub-only junction vertex indices.
+        let mut junctions: Vec<u32> = Vec::new();
+        for seg in &self.segments {
+            if seg.entry_id != STUB_ENTRY_ID {
+                continue;
+            }
+            for &idx in &[seg.start, seg.end] {
+                if !junctions.contains(&idx) {
+                    let stub_degree = self
+                        .segments
+                        .iter()
+                        .filter(|s| {
+                            s.entry_id == STUB_ENTRY_ID && (s.start == idx || s.end == idx)
+                        })
+                        .count();
+                    if stub_degree == 3 {
+                        junctions.push(idx);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for c_idx in junctions {
+            let c_pt = self.points[c_idx as usize];
+            let arms: Vec<[f32; 3]> = self
+                .segments
+                .iter()
+                .filter(|s| {
+                    s.entry_id == STUB_ENTRY_ID && (s.start == c_idx || s.end == c_idx)
+                })
+                .map(|s| {
+                    let other = if s.start == c_idx { s.end } else { s.start };
+                    self.points[other as usize]
+                })
+                .collect();
+            if arms.len() != 3 {
+                continue;
+            }
+            // Identify the true T-prefab stem geometrically: the two highway arms are collinear
+            // (dot close to -1.0), so the remaining third arm is the perpendicular stem. Never
+            // pick by closest-to-origin alone, or a neighboring city box claims a highway arm and
+            // emits a marker rotated 90 degrees.
+            let mut dirs = [[0.0_f32; 2]; 3];
+            let mut valid_dirs = true;
+            for (i, arm) in arms.iter().enumerate() {
+                let dx = arm[0] - c_pt[0];
+                let dy = arm[1] - c_pt[1];
+                let l = dx.hypot(dy);
+                if l <= 1e-6 {
+                    valid_dirs = false;
+                    break;
+                }
+                dirs[i] = [dx / l, dy / l];
+            }
+            if !valid_dirs {
+                continue;
+            }
+            let pairs = [(0usize, 1usize, 2usize), (0, 2, 1), (1, 2, 0)];
+            let (i_a, i_b, stem_idx) = pairs
+                .into_iter()
+                .min_by(|(a1, b1, _), (a2, b2, _)| {
+                    let d1 = dirs[*a1][0] * dirs[*b1][0] + dirs[*a1][1] * dirs[*b1][1];
+                    let d2 = dirs[*a2][0] * dirs[*b2][0] + dirs[*a2][1] * dirs[*b2][1];
+                    d1.partial_cmp(&d2).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .expect("three arms always yield three pairs");
+            let highway_dot = dirs[i_a][0] * dirs[i_b][0] + dirs[i_a][1] * dirs[i_b][1];
+            if highway_dot > -0.5 {
+                continue;
+            }
+            let p_pt = arms[stem_idx];
+            let [stem_x, stem_y] = dirs[stem_idx];
+            let local_px = p_pt[0] - origin[0];
+            let local_py = p_pt[1] - origin[1];
+            let outside_x = (local_px.abs() - hx).max(0.0);
+            let outside_y = (local_py.abs() - hy).max(0.0);
+            if outside_x.hypot(outside_y) > MAX_OUTSIDE_BORDER_METERS {
+                continue;
+            }
+            let pos = [
+                p_pt[0] - MARKER_BACK_FROM_PORTAL_METERS * stem_x - origin[0],
+                p_pt[1] - MARKER_BACK_FROM_PORTAL_METERS * stem_y - origin[1],
+                p_pt[2],
+            ];
+            let ox = -stem_x;
+            let oy = -stem_y;
+            let rot = [oy, -ox, 0.0, ox, oy, 0.0, 0.0, 0.0, 1.0];
+            out.push((pos, rot));
+        }
+        out
+    }
+
+    /// Outward-tangent portal rotation for `portal_local` relative to `origin`.
     pub fn portal_rotation(
         &self,
         portal_id: u32,
@@ -1390,6 +1604,52 @@ pub fn portal_rotation_for_segments(
     rotation_for_nearest(segments, nearest)
 }
 
+/// Liang-Barsky clip of the 2D segment `(x0, y0) -> (x1, y1)` against the closed rectangle
+/// `[-hx, hx] x [-hy, hy]`. Returns the clipped parameter interval `(t0, t1)` in `[0, 1]`, or
+/// `None` when the segment misses the rectangle.
+fn clip_segment_to_rect(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    hx: f32,
+    hy: f32,
+) -> Option<(f32, f32)> {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    let checks = [(-dx, x0 + hx), (dx, hx - x0), (-dy, y0 + hy), (dy, hy - y0)];
+    for (p, q) in checks {
+        if p.abs() <= 1e-12 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return None;
+            }
+            if r > t0 {
+                t0 = r;
+            }
+        } else {
+            if r < t0 {
+                return None;
+            }
+            if r < t1 {
+                t1 = r;
+            }
+        }
+    }
+    if t0 > t1 {
+        return None;
+    }
+    Some((t0, t1))
+}
+
 /// Outward-tangent rotation for the nearest segment selected by one of the helpers above: orient
 /// `+Y` toward the nearer degree-2 chain endpoint and return `[oy, -ox, 0, ox, oy, 0, 0, 0, 1]`.
 fn rotation_for_nearest(segments: &[RoadSegment2], nearest: NearestAttachable) -> Option<[f32; 9]> {
@@ -1497,18 +1757,32 @@ fn box_exit(start: [f32; 2], end: [f32; 2], half: [f32; 2]) -> Option<[f32; 2]> 
 fn box_entry(start: [f32; 2], end: [f32; 2], half: [f32; 2]) -> Option<[f32; 2]> {
     let dx = end[0] - start[0];
     let dy = end[1] - start[1];
-    let mut t_entry = f32::INFINITY;
-    if dx > 0.0 {
-        t_entry = t_entry.min((-half[0] - start[0]) / dx);
-    } else if dx < 0.0 {
-        t_entry = t_entry.min((half[0] - start[0]) / dx);
+    // Slab intersection: the entry parameter is the maximum of the per-axis lower crossings and
+    // the exit parameter the minimum of the upper crossings. A start coordinate already inside
+    // the slab contributes no entry constraint on that axis; taking the minimum of every border
+    // crossing (the previous form) could pick a negative crossing on the already-inside axis and
+    // reject a diagonal outside-to-inside spur whose entry edge is the other axis.
+    let mut t_entry = f32::NEG_INFINITY;
+    let mut t_exit = f32::INFINITY;
+    for (start_axis, delta, half_axis) in [(start[0], dx, half[0]), (start[1], dy, half[1])] {
+        if delta.abs() <= 1e-9 {
+            if start_axis < -half_axis || start_axis > half_axis {
+                return None;
+            }
+            continue;
+        }
+        let a = (-half_axis - start_axis) / delta;
+        let b = (half_axis - start_axis) / delta;
+        let (low, high) = if a <= b { (a, b) } else { (b, a) };
+        t_entry = t_entry.max(low);
+        t_exit = t_exit.min(high);
     }
-    if dy > 0.0 {
-        t_entry = t_entry.min((-half[1] - start[1]) / dy);
-    } else if dy < 0.0 {
-        t_entry = t_entry.min((half[1] - start[1]) / dy);
-    }
-    if !t_entry.is_finite() || !(0.0..=1.0).contains(&t_entry) {
+    if !t_entry.is_finite()
+        || !t_exit.is_finite()
+        || t_entry > t_exit
+        || !(0.0..=1.0).contains(&t_entry)
+        || t_exit < 0.0
+    {
         return None;
     }
     Some([start[0] + t_entry * dx, start[1] + t_entry * dy])
@@ -1863,5 +2137,26 @@ mod tests {
                 .position[2],
             -846.0
         );
+    }
+    /// A diagonal outside-to-inside portal spur (Komorniki in the 32 km Poznań region) crosses the
+    /// box through the x slab while its y coordinates stay inside the y slab; the entry parameter
+    /// must be the maximum of the per-axis lower crossings, not the minimum of all border times.
+    #[test]
+    fn box_entry_accepts_diagonal_spur_entering_one_axis_while_inside_the_other() {
+        let entry =
+            box_entry([-1090.0, 200.0], [-887.1, -53.6], [1024.0, 1024.0]).expect("diagonal entry");
+        assert!(
+            (entry[0] + 1024.0).abs() < 1e-3,
+            "enters through x=-1024: {entry:?}"
+        );
+        assert!(
+            entry[1] > -1024.0 && entry[1] < 1024.0,
+            "y stays inside: {entry:?}"
+        );
+        // The old outside-portal axis-aligned cases keep their entry.
+        let horizontal =
+            box_entry([1200.0, 0.0], [900.0, 0.0], [1024.0, 1024.0]).expect("horizontal entry");
+        assert!((horizontal[0] - 1024.0).abs() < 1e-3);
+        assert!(box_entry([1200.0, 2000.0], [900.0, 2000.0], [1024.0, 1024.0]).is_none());
     }
 }

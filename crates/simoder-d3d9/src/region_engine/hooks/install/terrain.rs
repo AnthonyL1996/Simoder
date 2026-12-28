@@ -15,7 +15,8 @@ use crate::region_engine::stubs::{
     control_map_rt_created_side_slot, emit_collision_terrain_bounds_stub,
     emit_control_map_rt_side_stub, emit_ecogame_bounds_stub, emit_ecogame_grid_stub,
     emit_f0_shift_stub, emit_map_bounds_terrain_bounds_stub, emit_map_bounds_terrain_mip_stub,
-    emit_original_height_sampler_stub, emit_physics_face_stub, emit_stamp_align_stub,
+    emit_original_height_sampler_stub, emit_physics_face_stub, emit_replace_effect_call_stub,
+    emit_skip_effect_call_stub, emit_stamp_align_stub,
     emit_stamp_half_stub, emit_stamp_width_stub, emit_terrain_region_grid_scale_stub,
     emit_terrain_rt_side_stub,
 };
@@ -38,17 +39,64 @@ pub(super) fn prepare_terrain_stubs(
     // is the city game; `cEcoGame::Read` stores the EGB environment at `[this+0x3D4]` before
     // InitGame, so the stub compares it with the active profile id and publishes it as the city
     // context every process-wide site consults.
+    let instance_scalars = crate::region_engine::global_region_registry().instance_scalars();
     let eco_va = va(RegionSeam::EcoGameGrid)?;
     let eco_stub = prepare_mid_stub(page, eco_va, 12, |code| {
-        emit_ecogame_grid_stub(code, scalars.eco_side_pair.as_ptr() as u32, gate);
+        emit_ecogame_grid_stub(code, instance_scalars.eco_side_pair.as_ptr() as u32, gate);
     })?;
     prepared.push_stub(eco_va, 12, eco_stub);
 
     let bounds_va = va(RegionSeam::EcoGameBounds)?;
     let bounds_stub = prepare_mid_stub(page, bounds_va, 11, |code| {
-        emit_ecogame_bounds_stub(code, scalars.play_area_bounds.as_ptr() as u32, gate);
+        emit_ecogame_bounds_stub(
+            code,
+            instance_scalars.play_area_bounds.as_ptr() as u32,
+            gate,
+        );
     })?;
     prepared.push_stub(bounds_va, 11, bounds_stub);
+
+    // `SC::cToolRegion::CreateRegionUnitBorderEffects`: return the retail `2048×2048` base
+    // `PlayArea` (`±1024.0f`) when a custom profile is active so `±1024 × mScale` yields exact
+    // non-overlapping pick boxes instead of Poznań swallowing the entire `32×32 km` region.
+    static RETAIL_BASE_PLAY_AREA: [f32; 6] =
+        [-1024.0, -1024.0, -1024.0, 1024.0, 1024.0, 1024.0];
+    let crube_pa = RegionSeam::CrubeBasePlayArea;
+    let crube_pa_va = va(crube_pa)?;
+    let crube_pa_stolen = crube_pa.retail_spec().1;
+    let mut mov_eax_pa = [0u8; 5];
+    mov_eax_pa[0] = 0xB8;
+    mov_eax_pa[1..5].copy_from_slice(&(RETAIL_BASE_PLAY_AREA.as_ptr() as u32).to_le_bytes());
+    let crube_pa_stub = prepare_mid_stub(page, crube_pa_va, crube_pa_stolen.len(), |code| {
+        emit_replace_effect_call_stub(code, &mov_eax_pa, crube_pa_stolen, gate);
+    })?;
+    prepared.push_stub(crube_pa_va, crube_pa_stolen.len(), crube_pa_stub);
+
+    // `SC::cToolRegion::SetSelectedRegionUnit` & `RolloverRegionUnit`: keep the scaled direct
+    // 4-Beam base ring (`+0xACC`) running (switching `Stop` -> `Start` on selection) and skip the
+    // `MetaParticle` hover/selected children (`+0xADC` `VE[127]`, `+0xAEC` `VE[129]`), which ignore
+    // `mScale` and render at `2×2` on custom regions.
+    let keep_base = RegionSeam::SetSelectedKeepBaseBorder;
+    let keep_base_va = va(keep_base)?;
+    let keep_base_stolen = keep_base.retail_spec().1;
+    let keep_base_start: [u8; 7] = [0x8B, 0x50, 0x08, 0x6A, 0x00, 0xFF, 0xD2];
+    let keep_base_stub = prepare_mid_stub(page, keep_base_va, keep_base_stolen.len(), |code| {
+        emit_replace_effect_call_stub(code, &keep_base_start, keep_base_stolen, gate);
+    })?;
+    prepared.push_stub(keep_base_va, keep_base_stolen.len(), keep_base_stub);
+
+    for seam in [
+        RegionSeam::SetSelectedSkipChildBorder,
+        RegionSeam::RolloverKeepBaseBorder,
+        RegionSeam::RolloverSkipChildBorder,
+    ] {
+        let site_va = va(seam)?;
+        let stolen = seam.retail_spec().1;
+        let stub = prepare_mid_stub(page, site_va, stolen.len(), |code| {
+            emit_skip_effect_call_stub(code, stolen, gate);
+        })?;
+        prepared.push_stub(site_va, stolen.len(), stub);
+    }
 
     let phys_va = va(RegionSeam::TerrainPhysicsFace)?;
     let phys_stub = prepare_mid_stub(page, phys_va, 7, |code| {

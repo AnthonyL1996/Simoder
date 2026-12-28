@@ -10,9 +10,9 @@ use common::game_data::ensure_game_data;
 use common::schema4::*;
 use common::transport::*;
 use simoder_mods::schema4::{
-    ConnectivityExpectation, RailClass, RailSpec, RoadClass, RoadNetwork, RoadNetworkError,
-    RoadSpec, SparseUnitTable, WaterClass, WaterwaySpec, decode_pathset, decode_pathset_prefix,
-    decode_state_prefix, gunzip_state, plan_region, sha256_hex,
+    ConnectivityExpectation, RAIL_PORTAL_ID, RailClass, RailSpec, RoadClass, RoadNetwork,
+    RoadNetworkError, RoadSpec, SparseUnitTable, WaterClass, WaterwaySpec, decode_pathset,
+    decode_pathset_prefix, decode_state_prefix, gunzip_state, plan_region, sha256_hex,
 };
 
 const REGION: &str = "transport-synth";
@@ -247,7 +247,7 @@ fn mixed_road_rail_water_path_set_preserves_order_entry_ids_and_elevations() {
 }
 
 #[test]
-fn rail_and_water_do_not_change_region_or_city_unit_tables() {
+fn rail_and_water_keep_region_units_unchanged_and_relocate_intersecting_rail_portal() {
     ensure_game_data();
     let base_dir = single_city_mod(ROAD_ONLY_ROUTES);
     let mixed_dir = single_city_mod(MIXED_ROUTES);
@@ -270,7 +270,29 @@ fn rail_and_water_do_not_change_region_or_city_unit_tables() {
         gunzip_state(&plan_entry(&mixed_plan, "city.egb", Some(CITY)).data).unwrap();
     let (base_city_units, base_city_paths) = state_tails(&base_city_raw);
     let (mixed_city_units, mixed_city_paths) = state_tails(&mixed_city_raw);
-    assert_eq!(base_city_units.encode(), mixed_city_units.encode());
+    assert_eq!(base_city_units.units.len(), mixed_city_units.units.len());
+    let mut rail_checked = false;
+    for (base_unit, mixed_unit) in base_city_units.units.iter().zip(&mixed_city_units.units) {
+        if base_unit.id == RAIL_PORTAL_ID {
+            assert_eq!(mixed_unit.id, RAIL_PORTAL_ID);
+            assert_ne!(
+                mixed_unit.position, base_unit.position,
+                "intersecting [[rail]] must relocate RAIL_PORTAL_ID away from donor position"
+            );
+            assert!(
+                mixed_unit.position[0].abs() <= 4096.01 && mixed_unit.position[1].abs() <= 4096.01,
+                "relocated rail portal must lie inside the city plot: {:?}",
+                mixed_unit.position
+            );
+            let det = mixed_unit.rotation[0] * mixed_unit.rotation[4]
+                - mixed_unit.rotation[1] * mixed_unit.rotation[3];
+            assert!((det - 1.0).abs() < 1e-4, "rail portal rotation det=+1: {det}");
+            rail_checked = true;
+        } else {
+            assert_eq!(base_unit, mixed_unit, "non-rail units stay identical");
+        }
+    }
+    assert!(rail_checked, "RAIL_PORTAL_ID must exist in city units");
     assert_eq!(base_city_paths.paths.len(), 6);
     assert_eq!(mixed_city_paths.paths.len(), 13);
 }

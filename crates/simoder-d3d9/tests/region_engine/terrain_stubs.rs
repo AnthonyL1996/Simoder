@@ -165,6 +165,8 @@ fn terrain_height_and_normal_rt_side_seams_follow_height_rt_side_and_keep_pair_d
         city_environment: 0x1000_0020,
         city_environment_known: 0x1000_0024,
         render_alias_environment: 0x1000_0028,
+        instance_observed_environment: 0x1000_002C,
+        instance_accepted: 0x1000_0030,
         state_environment_adopter: 0,
         instance_reject_log: 0,
         city_reject_log: 0,

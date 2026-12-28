@@ -29,7 +29,8 @@ pub use encoder::{FP_PRESERVING_THUNK_LEN, emit_fp_preserving_thunk};
 pub(crate) use gates::*;
 pub use gates::{
     emit_ecogame_bounds_stub, emit_ecogame_grid_stub, emit_f0_shift_stub, emit_physics_face_stub,
-    emit_stamp_align_stub, emit_stamp_half_stub, emit_stamp_width_stub,
+    emit_replace_effect_call_stub, emit_skip_effect_call_stub, emit_stamp_align_stub,
+    emit_stamp_half_stub, emit_stamp_width_stub,
 };
 #[cfg(test)]
 pub(crate) use shader::*;

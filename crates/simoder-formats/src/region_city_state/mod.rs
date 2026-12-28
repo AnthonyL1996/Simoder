@@ -37,15 +37,33 @@
 //! a mounted custom region's retail `128 x 128` bootstrap becomes the profile-side state the
 //! engine's per-map cell-count check accepts. The transform and its
 //! provenance live in [`resize_state_maps`].
+//!
+//! [`state_transport`] walks the unit table and EcoPathSet that follow the maps and reports the
+//! unit and live path counts: the probe that distinguishes a stale, transport-less engine rewrite
+//! of a regional site-0 state from a profile-side state that still carries its transport.
 
 use thiserror::Error;
 
 use crate::region_state::{RegionStateError, environment_word_offset, read_be_u32};
 
+mod plot_anchors;
 mod resize;
+mod upgrade;
 
+pub use plot_anchors::{
+    RegionPlotAnchorScale, SHARED_PLOT_ANCHOR_ID, UNIT_FLAG_SCALE, patch_region_plot_anchor_scales,
+    region_plot_anchor_scales,
+};
 pub use resize::{
-    MAX_RESIZED_STATE_BYTES, MAX_STATE_MAP_COUNT, resize_state_maps, state_map_sides,
+    MAX_RESIZED_STATE_BYTES, MAX_STATE_MAP_COUNT, StateTransport, StateUnitSummary,
+    resize_state_maps, state_map_sides, state_transport,
+};
+pub use upgrade::{
+    AdditiveUnitPatchResult, DEPOSIT_MAP_IDS, DepositPatchResult, REGION_UPGRADE_LEDGER_FILE,
+    REGION_UPGRADE_LEDGER_VERSION, RegionCityLedgerEntry, RegionUpgradeLedger, UnitRecordSlice,
+    append_unit_records, append_unit_records_with_remap, extract_raw_unit_records,
+    load_region_upgrade_ledger, patch_deposit_maps, save_region_upgrade_ledger, state_next_uid,
+    state_unit_summaries,
 };
 
 /// The three words that follow a city save's environment group: the skill count (`1`) and the

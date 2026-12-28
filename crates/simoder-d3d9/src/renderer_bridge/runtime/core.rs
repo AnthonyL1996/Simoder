@@ -595,6 +595,22 @@ impl BridgeCore {
         })
     }
 
+    /// Prepare a discovery-only plan for updated authorized mod roots without recompiling or
+    /// invalidating the cache of any currently active pack.
+    pub(crate) fn prepare_authorization_discovery(
+        &self,
+        live_roots: Vec<(String, PathBuf)>,
+    ) -> Result<SelectionPlan, String> {
+        let Some(paths) = self.paths.as_ref() else {
+            return Err("renderer bridge is not bootstrapped".into());
+        };
+        Ok(SelectionPlan::DiscoverPacks {
+            paths: paths.clone(),
+            build: self.build.clone(),
+            live_roots,
+        })
+    }
+
     /// Prepare a refresh plan (rediscover packs and invalidate/recompile the active pack).
     pub(crate) fn prepare_refresh(&self, owner: Option<&str>) -> Result<SelectionPlan, String> {
         let Some(paths) = self.paths.as_ref() else {

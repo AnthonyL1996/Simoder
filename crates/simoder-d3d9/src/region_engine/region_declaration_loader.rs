@@ -73,7 +73,9 @@ use std::sync::Arc;
 
 use simoder_core::{DiagnosticLogPipeline, Digest as _, LogLevel, LogSourceType, Sha256};
 use simoder_formats::region_environment::template_environments;
-use simoder_formats::{Package, load_strict_text, reject_reparse_or_symlink, write_atomic};
+use simoder_formats::{
+    MemoryPackage, Package, ResourceId, load_strict_text, reject_reparse_or_symlink, write_atomic,
+};
 use simoder_mods::region_document::{RegionDeclarationDocument, load_region_declaration};
 use simoder_mods::schema4::{
     ALLOCATION_STATE_FILE_NAME, AllocationState, ConflictKind, GeneratedState, ModRoute,
@@ -90,6 +92,7 @@ use super::profile::RegionEnvironmentRegistry;
 use super::region_apply::{AppliedRegion, apply_region};
 use super::region_slot_assignment::{RegionSlotRequest, assign_region_slots};
 use super::region_slots::{Reassignment, RegionSlotMap, SlotOutcome};
+use super::save_environments::{GeneratedSite0State, Site0RepairReport, repair_stale_site0_states};
 use super::template_environments::{DeclaredRegionTemplates, TemplateDeclareRejection};
 
 pub use simoder_mods::REGION_DECLARATION_FILE_NAME;
@@ -524,6 +527,7 @@ fn load_and_apply_region_declarations_inner(
     logs: &DiagnosticLogPipeline,
     timestamp_ms: u64,
 ) -> RegionDeclarationReport {
+    registry.record_runtime_state_dir(runtime_state_dir);
     let mut report = RegionDeclarationReport::default();
 
     // Boot ordering for the shared control-map render-target family: the engine's
@@ -799,6 +803,7 @@ fn load_and_apply_region_declarations_inner(
             document.declaration(),
         ) {
             Ok(region) => {
+                registry.clear_pending_reload(&enrolled.mod_id);
                 log_mod(
                     logs,
                     timestamp_ms,
@@ -1006,6 +1011,7 @@ fn apply_schema4_batch(
     let before = slots.to_text();
     let mut applied_regions: Vec<String> = Vec::new();
     for mounted in &plan.mounted {
+        super::region_upgrade_host::record_mounted_baseline(mounted);
         let Some(enrolled) = enrolled_mods
             .iter()
             .find(|enrolled| enrolled.mod_id == mounted.mod_id)
@@ -1106,6 +1112,20 @@ fn apply_schema4_batch(
         };
         match apply_region(registry, slots, &enrolled.mod_id, &declaration) {
             Ok(region) => {
+                registry.clear_pending_reload(&enrolled.mod_id);
+                for mounted_city in &mounted.cities {
+                    if let Some(source_city) = source
+                        .cities
+                        .iter()
+                        .find(|candidate| candidate.name == mounted_city.city)
+                    {
+                        registry.set_declared_city_raster_class(
+                            &enrolled.mod_id,
+                            u64::from(mounted_city.environment),
+                            (source_city.raster_width, source_city.raster_height),
+                        );
+                    }
+                }
                 log_mod(
                     logs,
                     timestamp_ms,
@@ -1503,7 +1523,7 @@ fn bootstrap_intent(mounted: &MountedRegion, source: &RegionSource) -> Bootstrap
 ///   the synthesized region unit table and EcoPathSet survive the required profile-side resize
 ///   (not rebuilt empty by the engine). A mixed region whose largest profile is too large to
 ///   resize (see [`prepare_region_bootstrap_overlay`]) is refused there.
-fn region_site0_side(source: &RegionSource) -> u32 {
+pub(crate) fn region_site0_side(source: &RegionSource) -> u32 {
     if let Some(city) = source.cities.iter().find(|city| {
         city.width_meters == source.width_meters && city.height_meters == source.height_meters
     }) {
@@ -1534,6 +1554,50 @@ fn region_site0_side(source: &RegionSource) -> u32 {
     } else {
         largest
     }
+}
+
+/// Restore stale, transport-less saved regional site-0 states from the generated `128`-side state.
+///
+/// A mixed-size region whose generated regional site-0 state keeps the retail `128 x 128` layout
+/// can be rewritten by the engine's own save at the active larger city profile: the saved
+/// `<region>/0/state_file_*.egb` then carries profile-side maps with **no units and no paths**, so
+/// the region's transport is lost from the next load on. This pass is called after the declaration
+/// pass has prepared every region-bootstrap overlay and before any region is read: it extracts each
+/// declared region's generated retail `128`-side regional site-0 state from its overlay and hands
+/// it to [`repair_stale_site0_states`], which replaces only a stale, transport-less saved rewrite.
+///
+/// A `128`-side saved state, a profile-side save that still carries transport (an older build's
+/// state), a region without a generated `128`-side state, a package without an overlay, retail and
+/// a `None` save root are all left untouched. The returned report's [`Site0RepairReport::log_lines`]
+/// are path-free diagnostics for the loader log.
+pub fn repair_stale_region_site0_states(
+    save_root: Option<&Path>,
+    packages: &[DeclaredRegionPackage],
+) -> Site0RepairReport {
+    let Some(save_root) = save_root else {
+        return Site0RepairReport::default();
+    };
+    let generated: Vec<GeneratedSite0State> =
+        packages.iter().filter_map(generated_site0_state).collect();
+    repair_stale_site0_states(save_root, &generated)
+}
+
+/// The generated retail `128`-side regional site-0 state a declared package's overlay carries.
+fn generated_site0_state(package: &DeclaredRegionPackage) -> Option<GeneratedSite0State> {
+    let overlay = package.bootstrap_overlay.as_ref()?;
+    let retail = RetailTemplate::for_region(&package.region_id);
+    let resource = retail.region_state();
+    let memory = MemoryPackage::parse(overlay.overlay_bytes()).ok()?;
+    let entry = memory.entry(ResourceId {
+        type_id: resource.type_id,
+        group: resource.group,
+        instance: resource.instance,
+    })?;
+    let packed = memory.read_raw(entry).ok()?.to_vec();
+    Some(GeneratedSite0State {
+        environment: retail.region_group(),
+        packed,
+    })
 }
 
 /// Record the raw custom-template claim data for one applied Schema 4 region for Base UI.
@@ -1793,7 +1857,7 @@ fn load_slot_map(
 ///
 /// The probe assigns to an empty map, so it can only fail on the id itself; a declaration with an
 /// unrepresentable id is skipped before the batch, where it would otherwise reject every region.
-fn is_persistable_region_id(region_id: &str) -> bool {
+pub(crate) fn is_persistable_region_id(region_id: &str) -> bool {
     RegionSlotMap::new().assign(region_id, None).is_ok()
 }
 

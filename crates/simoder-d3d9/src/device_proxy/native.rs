@@ -53,7 +53,7 @@ struct ShaderSelection {
     baseline_len: u32,
     override_len: u32,
     is_shadow: i32,
-    reserved: i32,
+    is_copy_control_ps: i32,
 }
 
 const _: () = assert!(
@@ -108,6 +108,7 @@ unsafe extern "C" {
     ) -> i32;
     fn simoder_d3d9_capture_factory(factory: *mut c_void);
     fn simoder_d3d9_shadow_capture_set_active(active: i32);
+    fn simoder_d3d9_copy_control_point_filter_set_active(active: i32);
     fn simoder_d3d9_proxy_set_vs_const_f(
         device: usize,
         start_register: u32,
@@ -137,6 +138,24 @@ unsafe extern "C" {
         width: u32,
         height: u32,
         pixels: *const u8,
+    ) -> i32;
+    fn simoder_d3d9_proxy_upload_height_surface(
+        device: usize,
+        surface: usize,
+        norm_heights: *const f32,
+        width: u32,
+        height: u32,
+        update_staging: u32,
+    ) -> i32;
+    fn simoder_d3d9_proxy_release_height_staging();
+    #[allow(dead_code)]
+    fn simoder_d3d9_proxy_patch_control_map_rg(
+        device: usize,
+        texture: usize,
+        width: u32,
+        height: u32,
+        rg_pairs: *const u8,
+        out_stage: *mut u32,
     ) -> i32;
     fn simoder_d3d9_proxy_release_texture(texture: usize);
     fn simoder_d3d9_proxy_create_shader(
@@ -352,6 +371,13 @@ pub(crate) fn set_shadow_capture_active(active: bool) {
     unsafe { simoder_d3d9_shadow_capture_set_active(i32::from(active)) };
 }
 
+/// Arm or disarm runtime `s14 = D3DTEXF_POINT` enforcement for `copyControlMapToHeightMap`.
+pub(crate) fn set_copy_control_point_filter_active(active: bool) {
+    // SAFETY: `simoder_d3d9_copy_control_point_filter_set_active` only stores a process-lifetime
+    // `int32_t` flag in `d3d9_frame.c`; safe to call before `proxy_init`.
+    unsafe { simoder_d3d9_copy_control_point_filter_set_active(i32::from(active)) };
+}
+
 /// Upload vertex-shader float4 constants through the saved original COM slot, returning the
 /// original call's `HRESULT` (`D3DERR_INVALIDCALL` for a malformed internal request).
 ///
@@ -437,6 +463,70 @@ pub(crate) fn upload_rgba8_texture(
     }
     // SAFETY: `pixels` holds at least `width * height * 4` readable bytes.
     unsafe { simoder_d3d9_proxy_upload_rgba8(device, texture, width, height, pixels.as_ptr()) >= 0 }
+}
+
+/// Upload normalized `[0.0, 1.0]` height values onto the exact live `cTerrainHeightMap`
+/// `IDirect3DSurface9*` (`D3DFMT_R32F` or `D3DFMT_L16`) using a cached `SYSTEMMEM` staging surface.
+pub(crate) fn upload_height_surface(
+    device: usize,
+    surface: usize,
+    norm_heights: &[f32],
+    width: u32,
+    height: u32,
+    update_staging: bool,
+) -> i32 {
+    let expected = (width as usize).saturating_mul(height as usize);
+    if device == 0 || surface == 0 || width == 0 || height == 0 || norm_heights.len() < expected {
+        return -2005530516; // D3DERR_INVALIDCALL
+    }
+    // SAFETY: `norm_heights` holds at least `width * height` readable `f32` values.
+    unsafe {
+        simoder_d3d9_proxy_upload_height_surface(
+            device,
+            surface,
+            norm_heights.as_ptr(),
+            width,
+            height,
+            u32::from(update_staging),
+        )
+    }
+}
+
+/// Release the cached `SYSTEMMEM` height staging surface across device resets.
+pub(crate) fn release_height_staging() {
+    // SAFETY: Releases the optional cached staging surface if allocated.
+    unsafe { simoder_d3d9_proxy_release_height_staging() };
+}
+
+/// Patch only the `R` (coarse) and `G` (fine) height bytes of an `A8R8G8B8` `RENDERTARGET`,
+/// unbinding it from active RT/sampler slots first and returning `(hresult, failing_stage)`.
+#[allow(dead_code)]
+pub(crate) fn patch_control_map_rg_texture(
+    device: usize,
+    texture: usize,
+    width: u32,
+    height: u32,
+    rg_pairs: &[u8],
+) -> (i32, u32) {
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(2);
+    if device == 0 || texture == 0 || width == 0 || height == 0 || rg_pairs.len() < expected {
+        return (-2005530516, 0); // D3DERR_INVALIDCALL
+    }
+    let mut stage = 0u32;
+    // SAFETY: `rg_pairs` holds at least `width * height * 2` readable bytes.
+    let hr = unsafe {
+        simoder_d3d9_proxy_patch_control_map_rg(
+            device,
+            texture,
+            width,
+            height,
+            rg_pairs.as_ptr(),
+            &mut stage,
+        )
+    };
+    (hr, stage)
 }
 
 /// Release a Simoder-owned `IDirect3DTexture9*` safely.
@@ -686,6 +776,9 @@ extern "C" fn cb_device_created(device: usize) {
     // published the declared control-map side (bounded; fails closed to the current side).
     crate::region_engine::await_control_map_rt_side_before_device();
     ACTIVE_DEVICE.store(device, Ordering::Release);
+    if crate::region_engine::global_region_registry().published_control_map_rt_side() > 1024 {
+        set_copy_control_point_filter_active(true);
+    }
     crate::win32_loader::emit_log(
         simoder_core::LogLevel::Info,
         simoder_core::LogSourceType::Loader,
@@ -821,7 +914,7 @@ extern "C" fn cb_create_vertex_shader(
             baseline_len: 0,
             override_len: 0,
             is_shadow: 0,
-            reserved: 0,
+            is_copy_control_ps: 0,
         });
     }
     // SAFETY: `bytecode_ptr` is the live D3D9 `CreateVertexShader` token stream.
@@ -893,7 +986,7 @@ extern "C" fn cb_create_pixel_shader(
             baseline_len: 0,
             override_len: 0,
             is_shadow: 0,
-            reserved: 0,
+            is_copy_control_ps: 0,
         });
     }
     // SAFETY: `bytecode_ptr` is the live D3D9 `CreatePixelShader` token stream.
@@ -902,11 +995,56 @@ extern "C" fn cb_create_pixel_shader(
     };
     // SAFETY: `measure_shader_dwords` bounded the valid slice length up to `END`.
     let slice = unsafe { std::slice::from_raw_parts(bytecode_ptr, dwords) };
-    let transformed = with_observer(None, |obs| obs.transform_pixel_shader(device, slice));
+    let runtime_stamp = if crate::region_engine::shader_ps30::shader_patch_enabled()
+        && let Some(f0_side) =
+            crate::region_engine::global_region_registry().runtime_stamp_f0_side()
+    {
+        let rewritten =
+            crate::resource_bridge::try_rewrite_runtime_stamp_ps30(slice, f0_side);
+        if rewritten.is_some() {
+            static LOGGED_STAMP_F0: parking_lot::Mutex<std::collections::BTreeSet<u32>> =
+                parking_lot::const_mutex(std::collections::BTreeSet::new());
+            if LOGGED_STAMP_F0.lock().insert(f0_side) {
+                crate::win32_loader::emit_log(
+                    simoder_core::LogLevel::Info,
+                    simoder_core::LogSourceType::Loader,
+                    "simoder.region",
+                    &format!(
+                        "REGION_SHADER regionStampHeightFromControlPS path=runtime body=r7-17tap f0_side={f0_side}"
+                    ),
+                );
+            }
+        }
+        rewritten
+    } else {
+        None
+    };
+    let transformed = if runtime_stamp.is_some() {
+        runtime_stamp
+    } else {
+        with_observer(None, |obs| obs.transform_pixel_shader(device, slice))
+    };
     let baseline_slice = transformed.as_deref().unwrap_or(slice);
     let baseline_changed = transformed
         .as_deref()
         .is_some_and(|baseline| baseline != slice);
+    let is_copy_control =
+        crate::region_engine::shader_ps30::is_copy_control_map_ps30_words(baseline_slice)
+            || crate::region_engine::shader_ps30::is_copy_control_map_ps30_words(slice);
+    if is_copy_control {
+        static LOGGED_COPY_CONTROL_TRACKED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED_COPY_CONTROL_TRACKED.swap(true, Ordering::AcqRel) {
+            crate::win32_loader::emit_log(
+                simoder_core::LogLevel::Info,
+                simoder_core::LogSourceType::Loader,
+                "simoder.region",
+                "REGION_SHADER copyControlMap s14-point-filter tracked=true",
+            );
+        }
+    }
+    // SAFETY: `out` is non-null and writable for this callback's duration.
+    unsafe { (*out).is_copy_control_ps = i32::from(is_copy_control) };
     let outcome =
         crate::renderer_bridge::runtime::select_override(Stage::Ps, slice, baseline_slice, false);
     let has_override = outcome.override_dwords.is_some();

@@ -68,9 +68,12 @@ use super::road_network::{
     ConnectivityExpectation, EDGE_MARKER_INSET_METERS, ROAD_PORTAL_ID, RailSpec, RoadNetwork,
     RoadNetworkError, RoadSpec, WaterwaySpec,
 };
+use super::state::StateError;
+use super::state_tail::{HIGHWAY_ENTRY_ID, encode_highway_path_set};
 use super::unit_tables::{
     CityUnitInputs, GreatWorkPlacement, RegionCityPlacement, RegionUnitInputs, UnitGraphInput,
-    UnitOptions, UnitPlanError, city_unit_table, region_unit_table,
+    UnitOptions, UnitPlanError, city_unit_table, donor_city_units_for_region_city,
+    region_unit_table,
 };
 use super::units::{SparseUnitTable, UnitError};
 
@@ -189,6 +192,9 @@ pub enum EgbError {
     /// Path-set encoding failure.
     #[error(transparent)]
     PathSet(#[from] PathSetError),
+    /// Donor highway state-tail encoding failure.
+    #[error(transparent)]
+    State(#[from] StateError),
     /// The region extent is not finite and positive.
     #[error("region extent {0:?} must be finite and positive")]
     BadRegionExtent([f64; 2]),
@@ -570,6 +576,8 @@ fn build_regional_egb_inner(
             .edge_marker(origin, portal_region, city.box_half_meters)
             .ok_or(EgbError::MissingEdgeMarker { city: city_index })?;
         let edge_markers = [marker];
+        let rail_portal = network.rail_portal_placement(origin, city.box_half_meters);
+        let interchange_markers = network.interchange_marker_placements(origin, city.box_half_meters);
         let mut units = city_unit_table(&CityUnitInputs {
             city_index,
             cities: &cities,
@@ -578,6 +586,8 @@ fn build_regional_egb_inner(
             road_elevation: input.road_elevation,
             portal_position: [portal_local[0], portal_local[1], portal_elevation],
             portal_rotation,
+            rail_portal,
+            interchange_markers: &interchange_markers,
             edge_markers: &edge_markers,
             options: input.options,
         })?;
@@ -585,6 +595,126 @@ fn build_regional_egb_inner(
             units.rebase_internal_uids(city_base, &site_uids)?;
         }
         let path_set = network.city_path_set(origin)?;
+        city_tails.push(Some(StateEgbTail {
+            unit_table: units.encode(),
+            path_set,
+            next_uid: units.next_uid(),
+            unit_count: units.units.len() as u32,
+        }));
+    }
+    Ok(RegionalEgbOutput {
+        region,
+        cities: city_tails,
+    })
+}
+
+/// Build minimal Region View EGB tails (`region.state` Tier R1 anchors + per-city N-CityBox donor
+/// tables) for a custom region without `routes.toml`.
+///
+/// Preserves the donor highway corridor `EcoPathSet` for both region and cities while populating
+/// `SC::RegionGame()` with plot anchors (`0x8C9C3F0F`) so `regionUnits` and 3D plot borders work,
+/// and equipping every `city.egb` with all `N` allocated low-UID `0xEAD38A03` CityBoxes.
+///
+/// # Errors
+///
+/// Returns [`EgbError`] when `city_widths_meters` mismatches `cities`, an internal uid base or
+/// site uid is invalid, unit-table construction fails, or donor highway path-set encoding fails.
+pub fn build_no_roads_regional_egb(
+    region_width_meters: u32,
+    city_widths_meters: &[u32],
+    cities: &[RegionCityPlacement],
+    great_works: &[GreatWorkPlacement],
+    road_elevation: f32,
+    internal_unit_uid_base: Option<u32>,
+) -> Result<RegionalEgbOutput, EgbError> {
+    if city_widths_meters.len() != cities.len() {
+        return Err(EgbError::ConnectivityLength {
+            field: "city_widths_meters",
+            expected: cities.len(),
+            actual: city_widths_meters.len(),
+        });
+    }
+    let internal_bases = match internal_unit_uid_base {
+        Some(base) => {
+            if !is_region_internal_unit_uid_base(base) {
+                return Err(EgbError::BadInternalUnitUidBase { base });
+            }
+            Some((base, base + INTERNAL_UNIT_UID_CITY_OFFSET))
+        }
+        None => None,
+    };
+    if internal_bases.is_some() {
+        for (index, city) in cities.iter().enumerate() {
+            if !is_allocatable_site_uid(city.uid) {
+                return Err(EgbError::ReservedSiteUid {
+                    kind: "city",
+                    index,
+                    uid: city.uid,
+                });
+            }
+        }
+        for (index, work) in great_works.iter().enumerate() {
+            if !is_allocatable_site_uid(work.site_uid) {
+                return Err(EgbError::ReservedSiteUid {
+                    kind: "great work",
+                    index,
+                    uid: work.site_uid,
+                });
+            }
+        }
+    }
+    let site_uids: BTreeSet<u32> = cities
+        .iter()
+        .map(|city| city.uid)
+        .chain(great_works.iter().map(|work| work.site_uid))
+        .collect();
+    let city_components: Vec<usize> = (0..cities.len()).collect();
+    let great_work_components: Vec<Option<usize>> = vec![None; great_works.len()];
+    let graph = UnitGraphInput {
+        city_components: &city_components,
+        great_work_components: &great_work_components,
+    };
+    let mut region_units = region_unit_table(&RegionUnitInputs {
+        cities,
+        great_works,
+        graph,
+        road_elevation,
+        options: UnitOptions::minimal(),
+    })?;
+    if let Some((region_base, _)) = internal_bases {
+        region_units.rebase_internal_uids(region_base, &site_uids)?;
+    }
+    let region_side = region_width_meters as f32;
+    let region_path_set = encode_highway_path_set(
+        region_width_meters,
+        HIGHWAY_ENTRY_ID,
+        region_side / 4.0,
+        -(region_side / 2.0),
+        road_elevation,
+        false,
+    )?;
+    let region = StateEgbTail {
+        unit_table: region_units.encode(),
+        path_set: region_path_set,
+        next_uid: region_units.next_uid(),
+        unit_count: region_units.units.len() as u32,
+    };
+    let mut city_tails = Vec::with_capacity(cities.len());
+    for (city_index, &side_meters) in city_widths_meters.iter().enumerate() {
+        let mut units =
+            donor_city_units_for_region_city(side_meters, cities, city_index, road_elevation)?;
+        if let Some((_, city_base)) = internal_bases {
+            units.rebase_internal_uids(city_base, &site_uids)?;
+        }
+        let city_side = side_meters as f32;
+        let path_set = encode_highway_path_set(
+            side_meters,
+            HIGHWAY_ENTRY_ID,
+            city_side / 4.0,
+            -(city_side / 2.0),
+            road_elevation,
+            true,
+        )?;
         city_tails.push(Some(StateEgbTail {
             unit_table: units.encode(),
             path_set,

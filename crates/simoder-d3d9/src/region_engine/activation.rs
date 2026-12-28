@@ -221,6 +221,10 @@ pub fn adopt_city_environment_at(
     environment: u64,
     source: CityScopeSource,
 ) -> EnvironmentAdoption {
+    let _ = registry.promote_pending_reloads_before_activation(
+        environment,
+        source == CityScopeSource::LoadDispatch,
+    );
     let custom_before = registry.is_city_scope_custom();
     let mut adoption = match registry.activate_environment(environment) {
         Some(profile) => EnvironmentAdoption::Activated(profile),
@@ -290,6 +294,9 @@ pub fn adopt_city_environment_at(
     // custom city is dimensionally retail, so it keeps the retail shadow path (the same guard the
     // `city-scope` spare-uniform scale applies).
     publish_shadow_capture_scope(custom && side > super::profile::VANILLA_CITY_SIDE_METERS);
+    publish_copy_control_point_filter_scope(
+        custom && side > super::profile::VANILLA_CITY_SIDE_METERS,
+    );
     publish_chunk_renderer_city(
         u32::try_from(environment).unwrap_or(0),
         side,
@@ -364,6 +371,8 @@ pub fn clear_city_scope(
     let had_active = registry.active_environment_id().is_some();
     if had_active {
         registry.clear_active_environment();
+    } else {
+        let _ = registry.apply_pending_reloads();
     }
     if !scope_changed && !had_active {
         return;
@@ -373,6 +382,7 @@ pub fn clear_city_scope(
     // memory renders exactly like retail until the next city's scope is adopted.
     publish_spare_uniform_scope(false, super::profile::VANILLA_CITY_SIDE_METERS);
     publish_shadow_capture_scope(false);
+    publish_copy_control_point_filter_scope(false);
     publish_chunk_renderer_region_view(source);
 }
 
@@ -510,6 +520,14 @@ fn publish_spare_uniform_scope(custom: bool, side_meters: u32) {
 /// shader is the `shadowFrustumInfo` VS.
 fn publish_shadow_capture_scope(custom: bool) {
     crate::region_engine::shadow_capture::set_active(custom);
+}
+
+/// Arm or disarm runtime `s14 = D3DTEXF_POINT` enforcement for `copyControlMapToHeightMap`.
+fn publish_copy_control_point_filter_scope(active: bool) {
+    #[cfg(all(windows, not(test)))]
+    crate::device_proxy::native::set_copy_control_point_filter_active(active);
+    #[cfg(not(all(windows, not(test))))]
+    let _ = active;
 }
 
 /// Emit the one `city-scope` decision line on the shipped loader target.

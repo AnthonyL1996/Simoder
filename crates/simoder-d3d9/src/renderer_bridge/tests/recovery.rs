@@ -620,12 +620,12 @@ fn automatic_commits_defer_to_manual_pending_and_changed_active() {
     assert!(!core.commit_hot_reload_if(executed, &stale_token));
     assert!(core.status_json()["pendingAction"].is_null());
 
-    // Automatic authorization refresh defers to a manual pending generation.
+    // Discovery-only authorization commit rejects selection-changing plans so a manual pending
+    // generation is never overwritten.
     let plan = core.prepare_refresh(None).unwrap();
     let executed = execute_plan(plan, &compiler).unwrap();
-    let token = core.active_token();
     stage_select(&mut core, &compiler, None, Some("other")).unwrap();
-    assert!(!core.commit_authorization_refresh(executed, &token));
+    assert!(!core.commit_authorization_discovery(executed, &[]));
     let status = core.status_json();
     assert_eq!(status["pendingAction"], "select");
     assert_eq!(status["pendingPack"], "other");
@@ -633,19 +633,19 @@ fn automatic_commits_defer_to_manual_pending_and_changed_active() {
     present(&mut core, &mut FakeHandleOps::new());
     assert_eq!(core.status_json()["activePack"], "other");
 
-    // Automatic authorization refresh is discarded when the active generation changed.
+    // Discovery-only authorization commit also rejects selection-changing plans after the active
+    // generation changed.
     let plan = core.prepare_refresh(None).unwrap();
     let executed = execute_plan(plan, &compiler).unwrap();
-    let stale_token = core.active_token();
     stage_select(&mut core, &compiler, None, Some("tint")).unwrap();
     present(&mut core, &mut FakeHandleOps::new());
     assert_eq!(core.status_json()["activePack"], "tint");
-    assert!(!core.commit_authorization_refresh(executed, &stale_token));
+    assert!(!core.commit_authorization_discovery(executed, &[]));
     assert!(core.status_json()["pendingAction"].is_null());
 }
 
 #[test]
-fn authorization_tick_defers_refresh_to_manual_pending() {
+fn authorization_tick_preserves_manual_pending_during_discovery() {
     let fx = Fixture::new();
     let mod_shader_root = fx
         .data_root

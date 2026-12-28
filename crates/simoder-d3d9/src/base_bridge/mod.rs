@@ -17,7 +17,8 @@ mod symbol_bindings;
 pub(crate) mod time_bindings;
 
 pub use region_reload::{
-    REGION_HOT_RELOAD_REFUSED, RegionDeclaration, RegionReloadDecision, region_reload_decision,
+    REGION_HOT_RELOAD_REFUSED, RegionDeclaration, RegionReloadDecision, evaluate_region_hot_reload,
+    region_reload_decision,
 };
 
 use std::collections::{BTreeMap, HashSet};
@@ -69,6 +70,9 @@ pub struct ModReloadDraft {
     pub ui_patches: Option<(u64, Vec<UiPatchDescriptor>)>,
     /// Region dimension profiles staged during hot-reload and committed only on publish.
     pub region_environments: Vec<(u64, crate::region_engine::CityDimensionProfile)>,
+    /// Region-declaration reload action prepared before staging (`ScriptedOnly` for non-region
+    /// mods; `ApplyDeclaredLive` or `StagePendingNextLoad` for region-declaring mods).
+    pub region_reload: crate::region_engine::RegionDraftAction,
     /// Validated PROP commands staged during reload, committed atomically on publish.
     pub prop_commands: Vec<ScriptPatchCommand>,
 }
@@ -87,6 +91,7 @@ impl ModReloadDraft {
             ui_actions: BTreeMap::new(),
             ui_patches: None,
             region_environments: Vec::new(),
+            region_reload: crate::region_engine::RegionDraftAction::ScriptedOnly,
             prop_commands: Vec::new(),
         }
     }
@@ -188,11 +193,17 @@ impl UiStateHost for IntegratedSimoderRuntime {
             ui_actions,
             ui_patches,
             region_environments,
+            region_reload,
             prop_commands,
         } = draft;
         let registry = crate::region_engine::global_region_registry();
         let previous = registry.snapshot_owner(&owner);
-        registry.replace_owner_profiles(&owner, &region_environments)?;
+        let pending_notice = registry.commit_region_reload(
+            &owner,
+            generation,
+            region_reload,
+            &region_environments,
+        )?;
         let prop_host = self.prop_host();
         let prop_snapshot = prop_host.snapshot_owner_overrides(&owner);
         if let Err(error) = prop_host.replace_owner_script_commands(&owner, &prop_commands) {
@@ -210,6 +221,29 @@ impl UiStateHost for IntegratedSimoderRuntime {
             let _ = prop_host.restore_owner_overrides(&owner, prop_snapshot);
             registry.restore_owner(&owner, &previous);
             return Err(error);
+        }
+        if let Some(pending) = pending_notice {
+            let message = pending.warning_message();
+            let timestamp_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+                });
+            let _ = self.logs().push(
+                timestamp_ms,
+                simoder_core::LogSourceType::Mod,
+                &owner,
+                simoder_core::LogLevel::Warning,
+                1,
+                &message,
+            );
+            #[cfg(all(windows, not(test)))]
+            crate::win32_loader::emit_log(
+                simoder_core::LogLevel::Warning,
+                simoder_core::LogSourceType::Mod,
+                &owner,
+                &message,
+            );
         }
         Ok(())
     }
@@ -1073,6 +1107,9 @@ impl BaseRuntimeHost {
 
         let ui_actions_api =
             build_ui_actions_api(lua, &self.runtime, &self.reload_draft, mod_id, generation)?;
+        let camera_api = build_camera_api(lua)?;
+        let water_api = build_water_api(lua)?;
+        let terrain_api = build_terrain_api(lua)?;
 
         let api = lua.create_table().map_err(|e| e.to_string())?;
         api.set("ui", mod_ui).map_err(|e| e.to_string())?;
@@ -1085,6 +1122,9 @@ impl BaseRuntimeHost {
         api.set("i18n", mod_i18n).map_err(|e| e.to_string())?;
         api.set("uiActions", ui_actions_api)
             .map_err(|e| e.to_string())?;
+        api.set("camera", camera_api).map_err(|e| e.to_string())?;
+        api.set("water", water_api).map_err(|e| e.to_string())?;
+        api.set("terrain", terrain_api).map_err(|e| e.to_string())?;
         let engine = build_engine_api(
             lua,
             &self.engine_subscriptions,
@@ -1413,6 +1453,193 @@ fn build_ui_actions_api(
                 .get(&action_id)
                 .copied()
                 .unwrap_or(false))
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set_readonly(true);
+    Ok(api)
+}
+
+/// Build the frozen generic `api.camera` primitive (`setLimits`, `getLimits`, `resetLimits`).
+///
+/// The host stores optional numeric overrides only; feature policy, presets, and toggles live in
+/// the consuming mod.
+fn build_camera_api(lua: &Lua) -> Result<Table, String> {
+    use crate::region_engine::profile::{
+        CameraLimitsOverride, camera_limits_override,
+    };
+
+    let api = lua.create_table().map_err(|e| e.to_string())?;
+    api.set("version", 1u32).map_err(|e| e.to_string())?;
+    api.set(
+        "setLimits",
+        lua.create_function(|_, table: Table| {
+            let opt_f32 = |key: &str| -> mlua::Result<Option<f32>> {
+                match table.get::<Value>(key)? {
+                    Value::Nil => Ok(None),
+                    Value::Number(n) => Ok(Some(n as f32)),
+                    Value::Integer(n) => Ok(Some(n as f32)),
+                    _ => Err(mlua::Error::runtime(format!(
+                        "camera.setLimits: '{key}' must be a number or nil"
+                    ))),
+                }
+            };
+            let limits = CameraLimitsOverride {
+                constrain_scale: opt_f32("constrainScale")?,
+                min_zoom: opt_f32("minZoom")?,
+                max_zoom: opt_f32("maxZoom")?,
+                min_pitch: opt_f32("minPitch")?,
+                max_pitch: opt_f32("maxPitch")?,
+            };
+            crate::region_engine::global_region_registry()
+                .active_scalars()
+                .set_camera_limits_override(limits);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "getLimits",
+        lua.create_function(|lua, ()| {
+            let cur = camera_limits_override();
+            let out = lua.create_table()?;
+            out.set("constrainScale", cur.constrain_scale)?;
+            out.set("minZoom", cur.min_zoom)?;
+            out.set("maxZoom", cur.max_zoom)?;
+            out.set("minPitch", cur.min_pitch)?;
+            out.set("maxPitch", cur.max_pitch)?;
+            Ok(out)
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "resetLimits",
+        lua.create_function(|_, ()| {
+            crate::region_engine::global_region_registry()
+                .active_scalars()
+                .set_camera_limits_override(CameraLimitsOverride::default());
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set_readonly(true);
+    Ok(api)
+}
+
+/// Build the frozen generic `api.water` primitive (`getSeaLevel`, `setSeaLevel`).
+///
+/// Step sizes, defaults, and keybinds live in the consuming mod.
+fn build_water_api(lua: &Lua) -> Result<Table, String> {
+    let api = lua.create_table().map_err(|e| e.to_string())?;
+    api.set("version", 1u32).map_err(|e| e.to_string())?;
+    api.set(
+        "getSeaLevel",
+        lua.create_function(|_, ()| {
+            Ok(crate::region_engine::height_probe::live_sea_level_meters())
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "setSeaLevel",
+        lua.create_function(|_, meters: f64| {
+            match crate::region_engine::height_probe::set_live_sea_level_meters(meters as f32) {
+                Ok(applied) => Ok((Some(applied), Option::<String>::None)),
+                Err(reason) => Ok((None, Some(reason.to_string()))),
+            }
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set_readonly(true);
+    Ok(api)
+}
+
+/// Build the frozen generic `api.terrain` primitive (`getInfo`, `readHeightRect`, `writeHeightRect`, `markDirty`).
+///
+/// Brush modes, falloff curves, hardness, costs, and undo/redo live in Base/mods, never in the host.
+fn build_terrain_api(lua: &Lua) -> Result<Table, String> {
+    use crate::region_engine::height_probe;
+
+    let api = lua.create_table().map_err(|e| e.to_string())?;
+    api.set("version", 1u32).map_err(|e| e.to_string())?;
+    api.set(
+        "getInfo",
+        lua.create_function(|lua, ()| {
+            let Some(info) = height_probe::live_terrain_info() else {
+                return Ok(Value::Nil);
+            };
+            let out = lua.create_table()?;
+            out.set("side", info.side)?;
+            out.set("flatScale", info.flat_scale)?;
+            out.set("maxScale", info.max_scale)?;
+            out.set("heightBias", info.height_bias)?;
+            out.set("seaLevel", info.sea_level)?;
+            Ok(Value::Table(out))
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "readHeightRect",
+        lua.create_function(|lua, (x0, y0, w, h): (u32, u32, u32, u32)| {
+            match height_probe::live_read_height_rect(x0, y0, w, h) {
+                Ok(values) => {
+                    let out = lua.create_table_with_capacity(values.len(), 0)?;
+                    for (i, z) in values.into_iter().enumerate() {
+                        out.raw_set(i + 1, z)?;
+                    }
+                    Ok((Some(out), Option::<String>::None))
+                }
+                Err(reason) => Ok((None, Some(reason.to_string()))),
+            }
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "writeHeightRect",
+        lua.create_function(
+            |_, (x0, y0, w, h, heights): (u32, u32, u32, u32, Table)| {
+                let len = heights.raw_len();
+                if len > height_probe::MAX_HEIGHT_RECT_CELLS {
+                    return Ok((None, Some("rect-too-large".to_string())));
+                }
+                let mut buf = Vec::with_capacity(len);
+                for i in 1..=len {
+                    let z: f64 = heights.raw_get(i)?;
+                    buf.push(z as f32);
+                }
+                match height_probe::live_write_height_rect(x0, y0, w, h, &buf) {
+                    Ok(written) => Ok((Some(written), Option::<String>::None)),
+                    Err(reason) => Ok((None, Some(reason.to_string()))),
+                }
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "markDirty",
+        lua.create_function(|_, ()| Ok(height_probe::mark_live_control_map_dirty()))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    api.set(
+        "raycastCursor",
+        lua.create_function(|lua, ()| {
+            let Some([x, y, z]) = height_probe::live_raycast_cursor_world() else {
+                return Ok(Value::Nil);
+            };
+            let out = lua.create_table()?;
+            out.set("x", x)?;
+            out.set("y", y)?;
+            out.set("z", z)?;
+            Ok(Value::Table(out))
         })
         .map_err(|e| e.to_string())?,
     )

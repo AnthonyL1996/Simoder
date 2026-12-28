@@ -49,6 +49,8 @@ const GATE: GateAddresses = GateAddresses {
     city_environment: 0xDDEE_FF11,
     city_environment_known: 0x2233_4455,
     render_alias_environment: 0x99AA_BD44,
+    instance_observed_environment: 0x4455_6677,
+    instance_accepted: 0x4455_667B,
     instance_reject_log: 0x3344_5566,
     city_reject_log: 0x7788_99AA,
 };
@@ -149,6 +151,7 @@ fn publish_city_environment(reg: &RegionEnvironmentRegistry, environment: u32) {
 /// Build the emitted-gate address bundle for a live test registry and its scalar block.
 fn registry_gate(reg: &RegionEnvironmentRegistry) -> GateAddresses {
     let scalars = reg.active_scalars();
+    let instance_scalars = reg.instance_scalars();
     GateAddresses {
         state_environment_adopter: 0,
         custom_active: (&raw const *reg.custom_active_flag()) as usize as u32,
@@ -157,6 +160,9 @@ fn registry_gate(reg: &RegionEnvironmentRegistry) -> GateAddresses {
         city_environment: (&raw const scalars.city_environment) as usize as u32,
         city_environment_known: (&raw const scalars.city_environment_known) as usize as u32,
         render_alias_environment: (&raw const scalars.render_alias_environment) as usize as u32,
+        instance_observed_environment: (&raw const instance_scalars.observed_environment) as usize
+            as u32,
+        instance_accepted: (&raw const instance_scalars.accepted) as usize as u32,
         instance_reject_log: 0,
         city_reject_log: 0,
     }

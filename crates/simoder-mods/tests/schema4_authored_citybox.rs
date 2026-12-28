@@ -160,6 +160,8 @@ fn synthesized_city_tail_carries_one_city_box_per_region_city() {
         road_elevation: Z,
         portal_position: [0.0, 0.0, Z],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options: UnitOptions::minimal(),
     })

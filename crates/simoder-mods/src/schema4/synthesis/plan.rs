@@ -418,10 +418,33 @@ pub fn plan_region_with_binding(
     // Water bounds are rebuilt from the authored terrain field; without one the generated
     // flat-5696 table is emitted. Missing installed data fails closed with `RegionProps`. The two
     // framework UI registries are not region entries and stay unemitted.
-    let region_props = super::region_props::try_patched_region_props(
+    // Authored `eco.png` (RGB8: R=soil, G=forest/tree density, B=groundwater; exact fixed 2048²
+    // ED field = SHARED_ED_GRID 16×16 × 128² words) is decoded once here and feeds both the
+    // region forest-map min/max table (`59504252`) and the 341 ED pyramid tiles below.
+    let eco_source = resolve_authored_raster(&region_dir, "eco").map_err(|ambiguous| {
+        SynthesisError::Raster(format!(
+            "both '{}' and '{}' exist for the region eco raster",
+            ambiguous.canonical, ambiguous.legacy
+        ))
+    })?;
+    let (ed_tiles, region_eco): (Option<Vec<super::tiles::EdTile>>, Option<Vec<u32>>) =
+        match eco_source {
+            Some(eco) => {
+                let eco_path = format!("{region_label}/{}", eco.file_name);
+                let _ = read_asset(mod_directory, &eco_path, "region.eco")?;
+                let field = decode_eco_png(&eco.path, &eco_path)
+                    .map_err(|error| SynthesisError::Raster(error.to_string()))?;
+                let tiles = ed_tiles_from_field(&field)
+                    .map_err(|error| SynthesisError::Raster(error.to_string()))?;
+                (Some(tiles), Some(field))
+            }
+            None => (None, None),
+        };
+    let region_props = super::region_props::try_patched_region_props_with_eco(
         retail,
         region.width_meters,
         region_field.as_deref(),
+        ed_tiles.as_deref(),
     )
     .map_err(|error| SynthesisError::RegionProps(error.to_string()))?;
     for (instance, payload) in region_props {
@@ -457,34 +480,19 @@ pub fn plan_region_with_binding(
     }
 
     // Region ED (ground-field / terrain material) pyramid: the fixed 341-tile family
-    // (`0x03E421ED`, group `retail.region_group()`). Authored `eco.png` (RGB8: R=soil, G=forest/tree density,
-    // B=groundwater; exact fixed 2048² ED field = SHARED_ED_GRID 16×16 × 128² words) is encoded
-    // into the 341 tiles (mip pyramid, 2×2 `sum/4` per channel); absent = the shipped donor flat
-    // `0x00FF00FF` (soil/dirt fill). A flat donor eco reproduces the shipped ED bytes exactly;
-    // flat forest `(0,255,0)` gives `0x0000FF00` words (G=255 tree density, not a grass colour).
-    let eco_source = resolve_authored_raster(&region_dir, "eco").map_err(|ambiguous| {
-        SynthesisError::Raster(format!(
-            "both '{}' and '{}' exist for the region eco raster",
-            ambiguous.canonical, ambiguous.legacy
-        ))
-    })?;
-    // The decoded eco field feeds both the region ED tiles and (when present) each synthesized
-    // city state's forest/soil EcoMap crop below.
-    let (ed_payloads, region_eco): (BTreeMap<u32, Vec<u8>>, Option<Vec<u32>>) = match eco_source {
-        Some(eco) => {
-            let eco_path = format!("{region_label}/{}", eco.file_name);
-            let _ = read_asset(mod_directory, &eco_path, "region.eco")?;
-            let field = decode_eco_png(&eco.path, &eco_path)
-                .map_err(|error| SynthesisError::Raster(error.to_string()))?;
-            let payloads = ed_tiles_from_field(&field)
-                .map_err(|error| SynthesisError::Raster(error.to_string()))?
+    // (`0x03E421ED`, group `retail.region_group()`). The authored `eco.png` decoded above is
+    // encoded into the 341 tiles (mip pyramid, 2×2 `sum/4` per channel); absent = the shipped
+    // donor flat `0x00FF00FF` (soil/dirt fill). A flat donor eco reproduces the shipped ED bytes
+    // exactly; flat forest `(0,255,0)` gives `0x0000FF00` words (G=255 tree density, not a grass
+    // colour).
+    let ed_payloads: BTreeMap<u32, Vec<u8>> = ed_tiles
+        .map(|tiles| {
+            tiles
                 .into_iter()
                 .map(|tile| (tile.instance, tile.bytes))
-                .collect();
-            (payloads, Some(field))
-        }
-        None => (BTreeMap::new(), None),
-    };
+                .collect()
+        })
+        .unwrap_or_default();
     for (level, x, y, instance) in ed_instances() {
         let bytes = ed_payloads
             .get(&instance)
@@ -717,7 +725,43 @@ fn regional_egb_for(
                     .into(),
             ));
         }
-        return Ok(None);
+        // Preserve 100% byte-identical donor states for the shipped single-city parity shape
+        // (1 city, no `[map]`, donor city uid 1026). Every multi-city, mapped, or non-donor-uid
+        // region without `routes.toml` gets Tier R1 plot anchors + N low-UID CityBoxes (#153).
+        let is_shipped_single_city = region.cities.len() == 1
+            && region.map.is_none()
+            && bound
+                .first()
+                .is_some_and(|city| city.city_uid == crate::schema4::REGION_VIEW_BOX_UID_BASE);
+        if is_shipped_single_city {
+            return Ok(None);
+        }
+        let great_works: Vec<GreatWorkPlacement> = region
+            .map
+            .as_ref()
+            .map(|map| {
+                map.great_works
+                    .iter()
+                    .zip(great_work_uids)
+                    .map(|(slot, uid)| GreatWorkPlacement {
+                        site_uid: *uid,
+                        x_meters: slot.x_meters as f32,
+                        y_meters: slot.y_meters as f32,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let city_widths: Vec<u32> = region.cities.iter().map(|city| city.width_meters).collect();
+        let output = super::regional_egb::build_no_roads_regional_egb(
+            region.width_meters,
+            &city_widths,
+            city_placements,
+            &great_works,
+            HIGHWAY_Z,
+            internal_unit_uid_base,
+        )
+        .map_err(|error| SynthesisError::RegionalEgb(error.to_string()))?;
+        return Ok(Some(output));
     };
     let Some(map) = &region.map else {
         return Err(SynthesisError::RegionalEgb(
@@ -856,9 +900,10 @@ fn regional_egb_for(
         portals,
         edge_markers,
         connectivity,
-        // Plan/mount always emits the minimal tier (Tier R1 + core city units);
-        // `UnitOptions::full()` (Tier R2 pair markers + Tier C2 links) is library/verifier-only.
-        options: UnitOptions::minimal(),
+        // Emit Vanilla-parity trade links (Tier C2 `0x4109A3C8..CF` + remote boat/air proxies)
+        // and two-city pair markers (Tier R2 `0x98222E3C`) so every road-connected city pair can
+        // trade power/water/services instead of binding only one cyclic partner via `0x4109A3CD`.
+        options: UnitOptions::full(),
         // Default road elevation for paths without `zMeters` and ground units; portal and
         // edge-marker `z` resolve from their attached road paths.
         road_elevation: HIGHWAY_Z,
@@ -1216,10 +1261,12 @@ fn plan_city(
     // order, matching the native EcoMap row order observed against the region F0 field.
     let state_terrain = masks_downsample(&city_terrain.f0_words, f0_side, eco_side)?;
     // Authored region `eco.png` also drives the synthesized city's forest (`0x1D52BE3E`, green
-    // lane) and soil (`0x28F896A4`, red lane) state maps from the city's box, so in-city ground
-    // material and tree density match the region ED field outside the plot; absent eco keeps the
-    // stock forest=0/soil=65534 defaults. A flat donor eco (255,0,255) therefore keeps the same
-    // values. EP1-matched bootstrap states are handled below and preserve their retail maps.
+    // lane), soil (`0x28F896A4`, red lane) and groundwater/water-table (`0x0F92DC56`, blue lane;
+    // mirrored into `0xF99E6CEA`) state maps from the city's box, so in-city tree density and
+    // grass material `sqrt(soil × groundwater)` match the region ED field outside the plot;
+    // absent eco keeps the stock forest=0/soil=65534 defaults and authored water deposit masks.
+    // A flat donor eco (255,0,255) therefore keeps the same values. EP1-matched bootstrap states
+    // are handled below and preserve their retail maps.
     let city_eco = match region_eco {
         Some(field) => {
             let (center_x, center_y) = region

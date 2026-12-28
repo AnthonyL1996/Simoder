@@ -111,6 +111,8 @@ pub mod map_icon_scale;
 pub mod region_slot_assignment;
 pub mod region_slots;
 pub mod region_template_refresh;
+pub mod region_upgrade_host;
+pub mod reload_state;
 pub mod renderscript;
 pub mod save_environments;
 pub mod save_root;
@@ -158,7 +160,8 @@ pub use {
     },
     profile::{
         AUTHORED_RASTER_METERS_PER_PIXEL, ActiveRegionScalars, CityDimensionProfile,
-        HEIGHT_SPAN_BITS, HEIGHT_SPAN_METERS, InstanceEnvironmentMatch, LayerResolutions,
+        HEIGHT_SPAN_BITS, HEIGHT_SPAN_METERS, InstanceEnvironmentMatch, InstanceInitScalars,
+        LayerResolutions,
         LayerVariant, MAX_CUSTOM_CITY_SIDE_METERS, MAX_LAYER_RT_SIDE, OwnerProfileSnapshot,
         PLAY_AREA_HALF_EXTENT, RASTER_POLICY_VERSION, RasterFamily, RasterResolution,
         RasterResolutionError, RasterResolutions, RegionEnvironmentRegistry, RegionProfileError,
@@ -171,7 +174,7 @@ pub use {
         MAX_DECLARED_PACKAGE_BYTES, MAX_FAILURE_MESSAGE_CHARS, REGION_DECLARATION_FILE_NAME,
         REGION_SLOTS_FILE_NAME, RegionDeclarationFailure, RegionDeclarationReport,
         bound_failure_message, declared_packages_fingerprint, load_and_apply_region_declarations,
-        parse_declared_city_side, schema4_declared_city_sides,
+        parse_declared_city_side, repair_stale_region_site0_states, schema4_declared_city_sides,
     },
     region_slot_assignment::{RegionSlotAssignment, RegionSlotRequest, assign_region_slots},
     region_slots::{
@@ -179,9 +182,16 @@ pub use {
         VANILLA_REGION_SLOT_COUNT, VANILLA_SLOT_COUNT, VANILLA_SLOT_FIRST, VANILLA_SLOT_LAST,
         is_reserved_slot, is_vanilla_region_slot, is_vanilla_slot,
     },
+    reload_state::{
+        ActiveCitySnapshot, DeclaredCityIdentity, DeclaredRegionProfile, LiveActiveCityProfile,
+        PendingRegionReload, REGION_RELOAD_PENDING_NEXT_LOAD, RegionDeclarationKind,
+        RegionDraftAction, RegionReloadStatus, StructuralChangeField,
+        diff_active_city_structural_changes,
+    },
     renderscript::{
         RenderScriptPatchResult, TERRAIN_RENDERSCRIPT_INSTANCE_ID, patch_control_map_renderscript,
     },
+    save_root::simcity_save_root,
     shader_ps30::{
         COPY_CONTROL_MAP_BODY_WORDS, COPY_CONTROL_MAP_DEFAULT_CONTROL_RT_SIDE,
         COPY_CONTROL_MAP_PROGRAM_SLOT_LEN, COPY_CONTROL_MAP_PS30_WORDS,

@@ -319,3 +319,53 @@ pub static LOT_PARCEL_LAYOUT: ClassLayout = ClassLayout {
         },
     ],
 };
+
+/// Verified read-only `SC::cToolRegion` fields recovered for retail `SimCity.exe 10.3.6.0`.
+///
+/// Exposed strictly `ReadOnly` so diagnostic tooling (`Simoder-Diagnostics`) can inspect
+/// selection state (`mState`, `mSelectedIndex`) and vector pointer spans (`mRegionUnitBounds`
+/// stride `0x18`, `mRegionBorderEffectIds` stride `4`) without mutating game state or
+/// dereferencing pointers.
+pub static TOOL_REGION_LAYOUT: ClassLayout = ClassLayout {
+    class_name: "cToolRegion",
+    builds: &[simoder_scripting::RETAIL_SIMCITY_EXE_SHA256],
+    size: None,
+    fields: &[
+        FieldSpec {
+            name: "mState",
+            offset: 0xAA8,
+            ty: ValueType::U32,
+            access: FieldAccess::ReadOnly,
+        },
+        FieldSpec {
+            name: "mSelectedIndex",
+            offset: 0xB20,
+            ty: ValueType::I32,
+            access: FieldAccess::ReadOnly,
+        },
+        FieldSpec {
+            name: "boundsBegin",
+            offset: 0xAFC,
+            ty: ValueType::U32,
+            access: FieldAccess::ReadOnly,
+        },
+        FieldSpec {
+            name: "boundsEnd",
+            offset: 0xB00,
+            ty: ValueType::U32,
+            access: FieldAccess::ReadOnly,
+        },
+        FieldSpec {
+            name: "idsBegin",
+            offset: 0xB0C,
+            ty: ValueType::U32,
+            access: FieldAccess::ReadOnly,
+        },
+        FieldSpec {
+            name: "idsEnd",
+            offset: 0xB10,
+            ty: ValueType::U32,
+            access: FieldAccess::ReadOnly,
+        },
+    ],
+};

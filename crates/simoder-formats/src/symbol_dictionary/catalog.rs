@@ -39,7 +39,7 @@ pub const CAPE_TRINITY_PROP_INSTANCES: [u32; 14] = [
     0x2FFD_7EED, // prop.resource.cape_trinity.tessendorf_water
     0x3BAB_B8DB, // prop.resource.cape_trinity.heightmap_brushes
     0x51E7_A18D, // prop.resource.cape_trinity.region_descriptor
-    0x5950_4252, // prop.resource.cape_trinity.forest_map_min_max
+    FOREST_MAP_MIN_MAX_PROP_INSTANCE, // prop.resource.cape_trinity.forest_map_min_max
     0x6682_666B, // prop.resource.cape_trinity.desirability_two_brushes
     0x9B2B_B418, // prop.resource.cape_trinity.oil_brushes
     0xAD03_BA05, // prop.resource.cape_trinity.coal_brushes
@@ -69,12 +69,23 @@ pub const ENVIRONMENT_PROP_INSTANCE: u32 = 0x494F_8678;
 pub const REGION_DESCRIPTOR_PROP_INSTANCE: u32 = 0x51E7_A18D;
 /// Retail region water-bounds PROP instance (`6E741C4C`).
 pub const WATER_BOUNDS_PROP_INSTANCE: u32 = 0x6E74_1C4C;
+/// Retail region forest-map min/max PROP instance (`59504252`).
+///
+/// Carries the `prop.region.forest_map_min_max` Vector2 table (341 entries, one per ED pyramid
+/// tile) rebuilt from the authored `eco.png` green channel; the shipped CapeTrinity payload is
+/// all zero.
+pub const FOREST_MAP_MIN_MAX_PROP_INSTANCE: u32 = 0x5950_4252;
 /// `prop.region.visible_size` descriptor property hash (`5E3D16DF`).
 pub const REGION_VISIBLE_SIZE_PROPERTY_ID: u32 = 0x5E3D_16DF;
 /// `prop.region.numeric_id` descriptor property hash (`4EE97F5B`).
 pub const REGION_NUMERIC_ID_PROPERTY_ID: u32 = 0x4EE9_7F5B;
 /// `prop.region.water_bounds` property hash (`C7394CF1`).
 pub const REGION_WATER_BOUNDS_PROPERTY_ID: u32 = 0xC739_4CF1;
+/// `prop.region.forest_map_min_max` property hash (`EFE654C7`).
+///
+/// Vector2 array of `[min_g / 255, max_g / 255]` per ED pyramid tile, where `g` is the green
+/// (forest/tree density) channel of the authored `eco.png`.
+pub const REGION_FOREST_MAP_MIN_MAX_PROPERTY_ID: u32 = 0xEFE6_54C7;
 /// `prop.city_environment.value` property hash (`1B53D525`).
 pub const CITY_ENVIRONMENT_INDEX_PROPERTY_ID: u32 = 0x1B53_D525;
 /// `prop.region_environment.name` String8 property hash (`00B2CCCA`).
@@ -603,7 +614,7 @@ pub const PROPERTY_SYMBOLS: [PropertySymbol; 32] = [
     ),
     property(
         "prop.region.forest_map_min_max",
-        0xEFE6_54C7,
+        REGION_FOREST_MAP_MIN_MAX_PROPERTY_ID,
         PropType::Vector2,
         "region forest map min/max Vector2 table (341 entries; CapeTrinity all zero)",
         SymbolProvenance::T3RuntimeExtraction,

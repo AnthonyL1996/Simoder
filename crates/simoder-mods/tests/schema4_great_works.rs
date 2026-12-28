@@ -284,16 +284,14 @@ fn great_works_validation_fails_closed_with_field_locations() {
     assert!(location.ends_with("map.greatWorks[0].id"), "{location}");
     assert!(message.contains("collides with a city name"), "{message}");
 
-    // More slots than cities (3 slots for 2 cities).
+    // More slots than cities (3 slots for 2 cities) is permitted when footprints do not overlap.
     let dir = great_works_mod(
         "\n[[map.greatWorks]]\nxMeters = 0.0\nyMeters = 0.0\n\n[[map.greatWorks]]\nxMeters = 0.0\nyMeters = 8192.0\n\n[[map.greatWorks]]\nxMeters = 0.0\nyMeters = -8192.0\n",
     );
-    let (rule, location, message) = rejection_rule(&dir);
-    assert_eq!(rule, RuleId::InvalidGreatWork);
-    assert!(location.ends_with("map.greatWorks"), "{location}");
-    assert!(
-        message.contains("at most one Great Work slot per city"),
-        "{message}"
+    let region = only_region(dir.path());
+    assert_eq!(
+        region.map.as_ref().expect("map").great_works.len(),
+        3
     );
 
     // Oversized footprint.

@@ -242,9 +242,10 @@ pub use unit_tables::{
     trade_link_unit_id, trade_partner_index,
 };
 pub use units::{
-    CITY_UNIT_MAP_HALF, IDENTITY_ROTATION, REGION_UNIT_MAP_HALF, SITE_UID_BIN_KEY, SparseUnitTable,
-    UNIT_FLAG_POSITION, UNIT_FLAG_RESERVED8, UNIT_FLAG_ROTATION, UNIT_FLAG_SCALE,
-    UNIT_TABLE_VERSION, UnitError, UnitRecord, UnitTable, donor_city_units, map_xy, template,
+    CITY_UNIT_MAP_HALF, IDENTITY_ROTATION, REGION_PLOT_BASE_HALF_METERS, REGION_UNIT_MAP_HALF,
+    SITE_UID_BIN_KEY, SparseUnitTable, UNIT_FLAG_POSITION, UNIT_FLAG_RESERVED8, UNIT_FLAG_ROTATION,
+    UNIT_FLAG_SCALE, UNIT_TABLE_VERSION, UnitError, UnitRecord, UnitTable, donor_city_units,
+    map_xy, template,
 };
 /// Algorithm revision for a derived control map (`control.png` absent).
 pub const CONTROL_MAP_ALGORITHM: &str = "schema4.control-map.v1";

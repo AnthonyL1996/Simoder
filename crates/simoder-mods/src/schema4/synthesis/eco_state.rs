@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Derive synthesized city-state forest/soil EcoMaps from the authored region `eco.png` crop.
+//! Derive synthesized city-state forest/soil/groundwater EcoMaps from the authored region
+//! `eco.png` crop.
 //!
 //! `regions/<region>/eco.png` decodes to the fixed [`ED_FIELD_SIDE`]² A8R8G8B8 field whose rows
 //! are **south-first** (row 0 = south edge; columns west→east; `R=soil`, `G=forest/tree density`,
@@ -25,6 +26,13 @@
 //! shipped stock soil default (`65534`) / forest default (`0`) and OpenSCP's forest-authoring
 //! scale (`density * 257`, clamped to `65534`). A flat donor eco `(255, 0, 255)` therefore keeps
 //! the stock `soil = 65534` / `forest = 0` values unchanged.
+//!
+//! The blue lane (`B = groundwater`, the engine water table) drives the city-state water-table
+//! (`0x0F92DC56`) and static-water (`0xF99E6CEA`) EcoMaps, so in-city grass
+//! `sqrt(soil × groundwater)` matches the region ED field outside the plot. Authored water
+//! deposit masks stay the claim-card water rating source; they are overridden on the state water
+//! layers whenever `eco.png` is present, and keep their previous state-layer behaviour when it is
+//! absent.
 
 use super::state::CityEcoLayers;
 use super::tiles::{ED_FIELD_SIDE, ED_FIELD_WORDS, downsample2};
@@ -108,15 +116,16 @@ pub const fn eco_lane_to_state(lane: u8) -> u16 {
     }
 }
 
-/// Derive one city's south-first state forest/soil layers from the authored region eco field.
+/// Derive one city's south-first state forest/soil/groundwater layers from the authored region
+/// eco field.
 ///
 /// `region_eco` is the row-major `2048²` A8R8G8B8 field decoded by
 /// `crate::schema4::raster::decode_eco_png` (south-first rows, west→east columns).
 /// `region_extent_meters` and `city_extent_meters` are the square region/city extents;
 /// `city_center_meters` is the city box centre in region-space metres (origin at the region
-/// centre, `+x` east, `+y` north). Returns the forest (`G` lane) and soil (`R` lane) word maps at
-/// side `city_extent_meters / 16`, in native south-first order and already scaled to
-/// `0..=65534` ([`eco_lane_to_state`]).
+/// centre, `+x` east, `+y` north). Returns the forest (`G` lane), soil (`R` lane) and
+/// groundwater/water-table (`B` lane) word maps at side `city_extent_meters / 16`, in native
+/// south-first order and already scaled to `0..=65534` ([`eco_lane_to_state`]).
 ///
 /// # Errors
 ///
@@ -194,6 +203,7 @@ pub fn city_eco_layers(
     let field_side_usize = ED_FIELD_SIDE as usize;
     let mut soil = Vec::with_capacity(crop_side_usize * crop_side_usize);
     let mut forest = Vec::with_capacity(crop_side_usize * crop_side_usize);
+    let mut groundwater = Vec::with_capacity(crop_side_usize * crop_side_usize);
     // eco.png rows and the native city EcoMap are both south-first: keep the crop rows in
     // on-disk order so the forest/soil layers align with the region ED field.
     for disk_row in (field_i64 - row1)..(field_i64 - north_row0) {
@@ -202,6 +212,7 @@ pub fn city_eco_layers(
             let word = region_eco[row_start + col as usize];
             soil.push(((word >> 16) & 0xFF) as u16);
             forest.push(((word >> 8) & 0xFF) as u16);
+            groundwater.push((word & 0xFF) as u16);
         }
     }
     let passes = downsample.trailing_zeros() as usize;
@@ -209,6 +220,7 @@ pub fn city_eco_layers(
     for _ in 0..passes {
         soil = downsample2(&soil, width);
         forest = downsample2(&forest, width);
+        groundwater = downsample2(&groundwater, width);
         width /= 2;
     }
     if width != state_side as usize {
@@ -226,6 +238,7 @@ pub fn city_eco_layers(
     Ok(CityEcoLayers {
         forest: to_state(forest),
         soil: to_state(soil),
+        groundwater: to_state(groundwater),
     })
 }
 
@@ -265,7 +278,7 @@ mod tests {
         const COL0: usize = 1280;
         let field = north_up_field(|north_row, col| {
             if (ROW0..ROW0 + 256).contains(&north_row) && (COL0..COL0 + 256).contains(&col) {
-                [(north_row - ROW0) as u8, (col - COL0) as u8, 0]
+                [(north_row - ROW0) as u8, (col - COL0) as u8, 200]
             } else {
                 [255, 255, 255]
             }
@@ -273,6 +286,7 @@ mod tests {
         let layers = city_eco_layers(&field, 32_768, (6144.0, 0.0), 4096).expect("crop");
         assert_eq!(layers.soil.len(), 256 * 256);
         assert_eq!(layers.forest.len(), 256 * 256);
+        assert_eq!(layers.groundwater.len(), 256 * 256);
         for disk_row in 0..256usize {
             for col in 0..256usize {
                 let index = disk_row * 256 + col;
@@ -286,6 +300,11 @@ mod tests {
                     layers.forest[index],
                     eco_lane_to_state(col as u8),
                     "forest disk row {disk_row} col {col}"
+                );
+                assert_eq!(
+                    layers.groundwater[index],
+                    eco_lane_to_state(200),
+                    "groundwater disk row {disk_row} col {col}"
                 );
             }
         }
@@ -306,10 +325,11 @@ mod tests {
         let field = north_up_field(|north_row, col| {
             let soil = if col < 1024 { 64 } else { 255 };
             let forest = if north_row < 1024 { 255 } else { 0 };
-            [soil, forest, 0]
+            [soil, forest, 128]
         });
         let layers = city_eco_layers(&field, 8192, (0.0, 0.0), 8192).expect("crop");
         assert_eq!(layers.soil.len(), 512 * 512);
+        assert_eq!(layers.groundwater.len(), 512 * 512);
         for south_row in [0usize, 255, 256, 511] {
             for col in [0usize, 255, 256, 511] {
                 let index = south_row * 512 + col;
@@ -331,6 +351,11 @@ mod tests {
                 assert_eq!(
                     layers.forest[index], expected_forest,
                     "forest (south_row {south_row},{col})"
+                );
+                assert_eq!(
+                    layers.groundwater[index],
+                    eco_lane_to_state(128),
+                    "groundwater (south_row {south_row},{col})"
                 );
             }
         }

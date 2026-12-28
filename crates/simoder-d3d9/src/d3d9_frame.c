@@ -31,6 +31,8 @@ typedef char simoder_d3d9_vtable_abi_pinned[
      && offsetof(IDirect3DDevice9Vtbl, EndStateBlock) == 61 * sizeof(void *)
      && offsetof(IDirect3DDevice9Vtbl, GetTexture) == 64 * sizeof(void *)
      && offsetof(IDirect3DDevice9Vtbl, SetTexture) == 65 * sizeof(void *)
+     && offsetof(IDirect3DDevice9Vtbl, GetSamplerState) == 68 * sizeof(void *)
+     && offsetof(IDirect3DDevice9Vtbl, SetSamplerState) == 69 * sizeof(void *)
      && offsetof(IDirect3DDevice9Vtbl, DrawPrimitive) == 81 * sizeof(void *)
      && offsetof(IDirect3DDevice9Vtbl, DrawIndexedPrimitive) == 82 * sizeof(void *)
      && offsetof(IDirect3DDevice9Vtbl, CreateVertexShader) == 91 * sizeof(void *)
@@ -103,7 +105,7 @@ typedef struct {
     uint32_t baseline_len;
     uint32_t override_len;
     int32_t is_shadow;
-    int32_t reserved;
+    int32_t is_copy_control_ps;
 } simoder_shader_selection;
 
 typedef char simoder_shader_selection_size[
@@ -238,16 +240,28 @@ static IDirect3DVertexShader9 *shadow_identity_last;
 static IDirect3DVertexShader9 *shadow_checked_handle;
 static int32_t shadow_checked_is_shadow;
 
-/* Forward declarations: the shadow-VS gate helpers are defined below, after the shader proxies. */
+#define COPY_CONTROL_PS_MAX_HANDLES 8
+static IDirect3DPixelShader9 *current_pixel_shader;
+static int32_t current_pixel_shader_is_copy_control;
+static IDirect3DPixelShader9 *copy_control_pixel_shaders[COPY_CONTROL_PS_MAX_HANDLES];
+static int32_t copy_control_pixel_shader_count;
+static int32_t copy_control_point_filter_active;
+
+/* Forward declarations: the shadow-VS and copy-control-PS gate helpers are defined below. */
 static int32_t is_shadow_vertex_shader(IDirect3DVertexShader9 *shader);
 static void record_shadow_vertex_shader(IDirect3DVertexShader9 *shader);
 static void remove_shadow_vertex_shader(IDirect3DVertexShader9 *shader);
+static int32_t is_copy_control_pixel_shader(IDirect3DPixelShader9 *shader);
+static void record_copy_control_pixel_shader(IDirect3DPixelShader9 *shader);
+static void remove_copy_control_pixel_shader(IDirect3DPixelShader9 *shader);
+static void promote_copy_control_alias(uint32_t stage, uintptr_t from, uintptr_t to);
 static int32_t is_retail_identity(const float *v);
 static void reset_shadow_shader_ledgers(void);
 static uintptr_t translate_shader_handle(uint32_t stage, uintptr_t handle);
 static void clear_shader_aliases(void);
 static void forget_shader_aliases_for_handle(uint32_t stage, uintptr_t handle);
-static void note_created_shader(uint32_t stage, uintptr_t handle, int32_t is_shadow);
+static void note_created_shader(
+    uint32_t stage, uintptr_t handle, int32_t is_shadow, int32_t is_copy_control);
 static void translate_bound_shaders(IDirect3DDevice9 *device);
 
 static simoder_shader_alias shader_aliases[SIMODER_SHADER_ALIAS_MAX];
@@ -854,12 +868,12 @@ static void notify_dx_failure(
  */
 static void notify_shader_created(
     IDirect3DDevice9 *device, uint32_t stage, uintptr_t handle, uint32_t origin,
-    int32_t override_hr, int32_t is_shadow)
+    int32_t override_hr, int32_t is_shadow, int32_t is_copy_control)
 {
     if (handle == 0) return;
     /* Phase C: a newly created handle may reuse a released address; drop stale alias/shadow entries
-       and record a new shadow-VS handle before Rust observes the creation. */
-    note_created_shader(stage, handle, is_shadow);
+       and record a new shadow-VS or copy-control-PS handle before Rust observes the creation. */
+    note_created_shader(stage, handle, is_shadow, is_copy_control);
     if (!proxy_cb.on_shader_created) return;
     simoder_in_proxy_call++;
     proxy_cb.on_shader_created(
@@ -883,6 +897,10 @@ static void reset_shadow_shader_ledgers(void)
     shadow_identity_last = NULL;
     shadow_checked_handle = NULL;
     shadow_checked_is_shadow = 0;
+    current_pixel_shader = NULL;
+    current_pixel_shader_is_copy_control = 0;
+    copy_control_pixel_shader_count = 0;
+    memset(copy_control_pixel_shaders, 0, sizeof(copy_control_pixel_shaders));
 }
 
 static HRESULT STDMETHODCALLTYPE proxy_reset(
@@ -1164,11 +1182,54 @@ static void ensure_shadow_identity(IDirect3DDevice9 *device)
     }
 }
 
+static int32_t begin_copy_control_s14_point(IDirect3DDevice9 *device, DWORD saved[3])
+{
+    if (!copy_control_point_filter_active || copy_control_pixel_shader_count == 0) {
+        return 0;
+    }
+    if (!current_pixel_shader) {
+        IDirect3DPixelShader9 *bound = NULL;
+        simoder_in_proxy_call++;
+        if (SUCCEEDED(IDirect3DDevice9_GetPixelShader(device, &bound))) {
+            current_pixel_shader = bound;
+            current_pixel_shader_is_copy_control = is_copy_control_pixel_shader(bound);
+            if (bound) IDirect3DPixelShader9_Release(bound);
+        }
+        simoder_in_proxy_call--;
+    }
+    if (!current_pixel_shader_is_copy_control) {
+        return 0;
+    }
+    saved[0] = D3DTEXF_LINEAR;
+    saved[1] = D3DTEXF_LINEAR;
+    saved[2] = D3DTEXF_LINEAR;
+    simoder_in_proxy_call++;
+    (void)IDirect3DDevice9_GetSamplerState(device, 14, D3DSAMP_MINFILTER, &saved[0]);
+    (void)IDirect3DDevice9_GetSamplerState(device, 14, D3DSAMP_MAGFILTER, &saved[1]);
+    (void)IDirect3DDevice9_GetSamplerState(device, 14, D3DSAMP_MIPFILTER, &saved[2]);
+    (void)IDirect3DDevice9_SetSamplerState(device, 14, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    (void)IDirect3DDevice9_SetSamplerState(device, 14, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    (void)IDirect3DDevice9_SetSamplerState(device, 14, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+    simoder_in_proxy_call--;
+    return 1;
+}
+
+static void end_copy_control_s14_point(IDirect3DDevice9 *device, const DWORD saved[3])
+{
+    simoder_in_proxy_call++;
+    (void)IDirect3DDevice9_SetSamplerState(device, 14, D3DSAMP_MINFILTER, saved[0]);
+    (void)IDirect3DDevice9_SetSamplerState(device, 14, D3DSAMP_MAGFILTER, saved[1]);
+    (void)IDirect3DDevice9_SetSamplerState(device, 14, D3DSAMP_MIPFILTER, saved[2]);
+    simoder_in_proxy_call--;
+}
+
 static HRESULT STDMETHODCALLTYPE proxy_draw_primitive(
     IDirect3DDevice9 *device, D3DPRIMITIVETYPE type, UINT start_vertex, UINT primitive_count)
 {
     draw_primitive_proc original = (draw_primitive_proc)dispatch_slot(0, 0, SLOT_DRAW_PRIMITIVE);
     HRESULT result;
+    DWORD saved_s14[3];
+    int32_t s14_patched = 0;
     if (!original) return D3DERR_INVALIDCALL;
 
     if (simoder_in_proxy_call == 0) {
@@ -1185,7 +1246,13 @@ static HRESULT STDMETHODCALLTYPE proxy_draw_primitive(
             return D3D_OK;
         }
     }
+    if (simoder_in_proxy_call == 0) {
+        s14_patched = begin_copy_control_s14_point(device, saved_s14);
+    }
     result = original(device, type, start_vertex, primitive_count);
+    if (s14_patched) {
+        end_copy_control_s14_point(device, saved_s14);
+    }
     if (simoder_capture_armed && simoder_in_proxy_call == 0 && SUCCEEDED(result) &&
         draw_layout_ok && draw_capture_active && !draw_capture_done) {
         simoder_in_proxy_call++;
@@ -1202,6 +1269,8 @@ static HRESULT STDMETHODCALLTYPE proxy_draw_indexed_primitive(
     draw_indexed_primitive_proc original =
         (draw_indexed_primitive_proc)dispatch_slot(0, 0, SLOT_DRAW_INDEXED_PRIMITIVE);
     HRESULT result;
+    DWORD saved_s14[3];
+    int32_t s14_patched = 0;
     if (!original) return D3DERR_INVALIDCALL;
 
     if (simoder_in_proxy_call == 0) {
@@ -1219,8 +1288,14 @@ static HRESULT STDMETHODCALLTYPE proxy_draw_indexed_primitive(
             return D3D_OK;
         }
     }
+    if (simoder_in_proxy_call == 0) {
+        s14_patched = begin_copy_control_s14_point(device, saved_s14);
+    }
     result = original(device, type, base_vertex_index, min_vertex_index, num_vertices,
         start_index, primitive_count);
+    if (s14_patched) {
+        end_copy_control_s14_point(device, saved_s14);
+    }
     if (simoder_capture_armed && simoder_in_proxy_call == 0 && SUCCEEDED(result) &&
         draw_layout_ok && draw_capture_active && !draw_capture_done) {
         simoder_in_proxy_call++;
@@ -1264,7 +1339,15 @@ static HRESULT STDMETHODCALLTYPE proxy_set_pixel_shader(
 
     if (simoder_in_proxy_call == 0) {
         uintptr_t translated = translate_shader_handle(SIMODER_SHADER_STAGE_PS, (uintptr_t)shader);
-        return original(device, (IDirect3DPixelShader9 *)translated);
+        IDirect3DPixelShader9 *target = (IDirect3DPixelShader9 *)translated;
+        int32_t copy_control =
+            is_copy_control_pixel_shader(shader) || is_copy_control_pixel_shader(target);
+        current_pixel_shader = target;
+        current_pixel_shader_is_copy_control = copy_control;
+        if (copy_control && target) {
+            record_copy_control_pixel_shader(target);
+        }
+        return original(device, target);
     }
     return original(device, shader);
 }
@@ -1305,7 +1388,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_vertex_shader(
                     if (shader && *shader) {
                         notify_shader_created(
                             device, SIMODER_SHADER_STAGE_VS, (uintptr_t)*shader,
-                            SIMODER_SHADER_ORIGIN_OVERRIDE, 0, is_shadow);
+                            SIMODER_SHADER_ORIGIN_OVERRIDE, 0, is_shadow, 0);
                     }
                     simoder_in_proxy_call--;
                     return hr;
@@ -1318,7 +1401,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_vertex_shader(
                     if (shader && *shader) {
                         notify_shader_created(
                             device, SIMODER_SHADER_STAGE_VS, (uintptr_t)*shader,
-                            SIMODER_SHADER_ORIGIN_BASELINE, override_hr, is_shadow);
+                            SIMODER_SHADER_ORIGIN_BASELINE, override_hr, is_shadow, 0);
                     }
                     simoder_in_proxy_call--;
                     return hr;
@@ -1331,7 +1414,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_vertex_shader(
     if (SUCCEEDED(hr) && shader && *shader) {
         notify_shader_created(
             device, SIMODER_SHADER_STAGE_VS, (uintptr_t)*shader,
-            SIMODER_SHADER_ORIGIN_FUNCTION, override_hr, is_shadow);
+            SIMODER_SHADER_ORIGIN_FUNCTION, override_hr, is_shadow, 0);
     }
     simoder_in_proxy_call--;
     if (FAILED(hr)) {
@@ -1346,6 +1429,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_pixel_shader(
     create_pixel_shader_proc original =
         (create_pixel_shader_proc)dispatch_slot(0, 0, SLOT_CREATE_PIXEL_SHADER);
     HRESULT hr = D3DERR_INVALIDCALL;
+    int32_t is_copy_control = 0;
     int32_t override_hr = 0;
     int32_t replaced = 0;
     if (!original) return D3DERR_INVALIDCALL;
@@ -1361,6 +1445,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_pixel_shader(
         memset(&selection, 0, sizeof(selection));
         replaced = proxy_cb.on_create_pixel_shader(
             (uintptr_t)device, (const uint32_t *)function, &selection);
+        is_copy_control = selection.is_copy_control_ps;
         if (replaced) {
             if (selection.override_bytes && selection.override_len > 0) {
                 if (shader) *shader = NULL;
@@ -1370,7 +1455,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_pixel_shader(
                     if (shader && *shader) {
                         notify_shader_created(
                             device, SIMODER_SHADER_STAGE_PS, (uintptr_t)*shader,
-                            SIMODER_SHADER_ORIGIN_OVERRIDE, 0, 0);
+                            SIMODER_SHADER_ORIGIN_OVERRIDE, 0, 0, is_copy_control);
                     }
                     simoder_in_proxy_call--;
                     return hr;
@@ -1383,7 +1468,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_pixel_shader(
                     if (shader && *shader) {
                         notify_shader_created(
                             device, SIMODER_SHADER_STAGE_PS, (uintptr_t)*shader,
-                            SIMODER_SHADER_ORIGIN_BASELINE, override_hr, 0);
+                            SIMODER_SHADER_ORIGIN_BASELINE, override_hr, 0, is_copy_control);
                     }
                     simoder_in_proxy_call--;
                     return hr;
@@ -1396,7 +1481,7 @@ static HRESULT STDMETHODCALLTYPE proxy_create_pixel_shader(
     if (SUCCEEDED(hr) && shader && *shader) {
         notify_shader_created(
             device, SIMODER_SHADER_STAGE_PS, (uintptr_t)*shader,
-            SIMODER_SHADER_ORIGIN_FUNCTION, override_hr, 0);
+            SIMODER_SHADER_ORIGIN_FUNCTION, override_hr, 0, is_copy_control);
     }
     simoder_in_proxy_call--;
     if (FAILED(hr)) {
@@ -1463,6 +1548,61 @@ static void remove_shadow_vertex_shader(IDirect3DVertexShader9 *shader)
             return;
         }
     }
+}
+
+static int32_t is_copy_control_pixel_shader(IDirect3DPixelShader9 *shader)
+{
+    int32_t i;
+    if (!shader) return 0;
+    for (i = 0; i < copy_control_pixel_shader_count; ++i) {
+        if (copy_control_pixel_shaders[i] == shader) return 1;
+    }
+    return 0;
+}
+
+static void record_copy_control_pixel_shader(IDirect3DPixelShader9 *shader)
+{
+    int32_t i, evict = -1;
+    if (!shader) return;
+    for (i = 0; i < copy_control_pixel_shader_count; ++i) {
+        if (copy_control_pixel_shaders[i] == shader) return;
+    }
+    if (copy_control_pixel_shader_count < COPY_CONTROL_PS_MAX_HANDLES) {
+        copy_control_pixel_shaders[copy_control_pixel_shader_count++] = shader;
+        return;
+    }
+    for (i = 0; i < copy_control_pixel_shader_count; ++i) {
+        if (copy_control_pixel_shaders[i] != current_pixel_shader &&
+            copy_control_pixel_shaders[i] != shader) {
+            evict = i;
+            break;
+        }
+    }
+    if (evict < 0) evict = 0;
+    copy_control_pixel_shaders[evict] = shader;
+}
+
+static void remove_copy_control_pixel_shader(IDirect3DPixelShader9 *shader)
+{
+    int32_t i;
+    if (!shader) return;
+    for (i = 0; i < copy_control_pixel_shader_count; ++i) {
+        if (copy_control_pixel_shaders[i] == shader) {
+            copy_control_pixel_shaders[i] =
+                copy_control_pixel_shaders[copy_control_pixel_shader_count - 1];
+            copy_control_pixel_shaders[copy_control_pixel_shader_count - 1] = NULL;
+            copy_control_pixel_shader_count--;
+            return;
+        }
+    }
+}
+
+static void promote_copy_control_alias(uint32_t stage, uintptr_t from, uintptr_t to)
+{
+    if (stage != SIMODER_SHADER_STAGE_PS || !from || !to || from == to) return;
+    if (!is_copy_control_pixel_shader((IDirect3DPixelShader9 *)from)) return;
+    record_copy_control_pixel_shader((IDirect3DPixelShader9 *)to);
+    remove_copy_control_pixel_shader((IDirect3DPixelShader9 *)from);
 }
 
 /**
@@ -1579,7 +1719,8 @@ static void clear_shader_aliases(void)
  * alias mapping or shadow classification for that address must be dropped before the new handle is
  * observed by Rust or bound.
  */
-static void note_created_shader(uint32_t stage, uintptr_t handle, int32_t is_shadow)
+static void note_created_shader(
+    uint32_t stage, uintptr_t handle, int32_t is_shadow, int32_t is_copy_control)
 {
     if (!handle) return;
     forget_shader_aliases_for_handle(stage, handle);
@@ -1588,6 +1729,12 @@ static void note_created_shader(uint32_t stage, uintptr_t handle, int32_t is_sha
             record_shadow_vertex_shader((IDirect3DVertexShader9 *)handle);
         } else {
             remove_shadow_vertex_shader((IDirect3DVertexShader9 *)handle);
+        }
+    } else if (stage == SIMODER_SHADER_STAGE_PS) {
+        if (is_copy_control) {
+            record_copy_control_pixel_shader((IDirect3DPixelShader9 *)handle);
+        } else {
+            remove_copy_control_pixel_shader((IDirect3DPixelShader9 *)handle);
         }
     }
 }
@@ -1617,6 +1764,7 @@ static int32_t alias_set_one(uint32_t stage, uintptr_t from, uintptr_t to)
         if (shader_aliases[i].stage == stage && shader_aliases[i].from == from) {
             shader_aliases[i].to = to;
             promote_shadow_alias(stage, from, to);
+            promote_copy_control_alias(stage, from, to);
             return 1;
         }
     }
@@ -1627,6 +1775,7 @@ static int32_t alias_set_one(uint32_t stage, uintptr_t from, uintptr_t to)
     shader_alias_count++;
     shader_alias_hash_valid = 0;
     promote_shadow_alias(stage, from, to);
+    promote_copy_control_alias(stage, from, to);
     return 1;
 }
 
@@ -1656,6 +1805,7 @@ static int32_t replace_shader_aliases(const simoder_shader_alias *entries, uint3
     shader_alias_hash_valid = 0;
     for (i = 0; i < count; ++i) {
         promote_shadow_alias(staged[i].stage, staged[i].from, staged[i].to);
+        promote_copy_control_alias(staged[i].stage, staged[i].from, staged[i].to);
     }
     return 1;
 }
@@ -1824,8 +1974,19 @@ static void translate_bound_shaders(IDirect3DDevice9 *device)
         IDirect3DPixelShader9 *target = (IDirect3DPixelShader9 *)translated;
         set_pixel_shader_proc set_ps =
             (set_pixel_shader_proc)dispatch_slot(0, 0, SLOT_SET_PIXEL_SHADER);
-        if (target && target != ps && set_ps) {
-            (void)set_ps(device, target);
+        int32_t applied = 0;
+        if (target && target != ps && set_ps && SUCCEEDED(set_ps(device, target))) {
+            applied = 1;
+        }
+        if (applied) {
+            current_pixel_shader = target;
+            current_pixel_shader_is_copy_control =
+                is_copy_control_pixel_shader(ps) || is_copy_control_pixel_shader(target);
+            if (current_pixel_shader_is_copy_control) record_copy_control_pixel_shader(target);
+        } else {
+            current_pixel_shader = ps;
+            current_pixel_shader_is_copy_control = is_copy_control_pixel_shader(ps);
+            if (current_pixel_shader_is_copy_control) record_copy_control_pixel_shader(ps);
         }
         IDirect3DPixelShader9_Release(ps);
     }
@@ -1968,6 +2129,12 @@ static HRESULT STDMETHODCALLTYPE proxy_apply_state_block(IDirect3DStateBlock9 *s
 
     result = original(state_block);
 
+    if (simoder_in_proxy_call == 0 && SUCCEEDED(result)) {
+        /* A state-block replay bypasses SetPixelShader, so force the next draw to re-query if
+           copy-control point filtering is armed. */
+        current_pixel_shader = NULL;
+        current_pixel_shader_is_copy_control = 0;
+    }
     if (simoder_in_proxy_call == 0 && SUCCEEDED(result) && proxy_cb.on_state_block_applied) {
         proxy_cb.on_state_block_applied();
     }
@@ -2182,6 +2349,11 @@ void __cdecl simoder_d3d9_shadow_capture_set_active(int32_t active)
     shadow_capture_active = (active != 0);
 }
 
+void __cdecl simoder_d3d9_copy_control_point_filter_set_active(int32_t active)
+{
+    copy_control_point_filter_active = (active != 0);
+}
+
 int32_t __cdecl simoder_d3d9_proxy_set_vs_const_f(
     uintptr_t device_ptr, uint32_t start_register, const float *data, uint32_t vector4f_count)
 {
@@ -2254,6 +2426,224 @@ int32_t __cdecl simoder_d3d9_proxy_create_texture(
     return (int32_t)hr;
 }
 
+static IDirect3DSurface9 *g_height_staging = NULL;
+static uintptr_t g_height_staging_dev = 0;
+static uint32_t g_height_staging_w = 0;
+static uint32_t g_height_staging_h = 0;
+static D3DFORMAT g_height_staging_fmt = D3DFMT_UNKNOWN;
+
+int32_t __cdecl simoder_d3d9_proxy_upload_height_surface(
+    uintptr_t device_ptr, uintptr_t surface_ptr, const float *norm_heights,
+    uint32_t width, uint32_t height, uint32_t update_staging)
+{
+    IDirect3DDevice9 *device = (IDirect3DDevice9 *)device_ptr;
+    IDirect3DSurface9 *dst = (IDirect3DSurface9 *)surface_ptr;
+    IDirect3DSurface9 *prev_rt0 = NULL;
+    IDirect3DSurface9 *backbuf = NULL;
+    int unbound_rt0 = 0;
+    D3DSURFACE_DESC desc;
+    D3DLOCKED_RECT locked;
+    HRESULT hr;
+    uint32_t row, col;
+
+    if (!device || !dst || width == 0 || height == 0 || width > 4096u || height > 4096u) {
+        return (int32_t)D3DERR_INVALIDCALL;
+    }
+    simoder_in_proxy_call++;
+    hr = IDirect3DSurface9_GetDesc(dst, &desc);
+    if (FAILED(hr) || desc.Width != width || desc.Height != height ||
+        desc.Pool != D3DPOOL_DEFAULT ||
+        (desc.Format != D3DFMT_R32F && desc.Format != D3DFMT_L16)) {
+        simoder_in_proxy_call--;
+        return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
+    }
+
+    if (!g_height_staging || g_height_staging_dev != device_ptr ||
+        g_height_staging_w != width || g_height_staging_h != height ||
+        g_height_staging_fmt != desc.Format) {
+        if (g_height_staging) {
+            IDirect3DSurface9_Release(g_height_staging);
+            g_height_staging = NULL;
+        }
+        hr = IDirect3DDevice9_CreateOffscreenPlainSurface(
+            device, width, height, desc.Format, D3DPOOL_SYSTEMMEM, &g_height_staging, NULL);
+        if (FAILED(hr) || !g_height_staging) {
+            simoder_in_proxy_call--;
+            return (int32_t)hr;
+        }
+        g_height_staging_dev = device_ptr;
+        g_height_staging_w = width;
+        g_height_staging_h = height;
+        g_height_staging_fmt = desc.Format;
+        update_staging = 1;
+    }
+
+    if (update_staging && norm_heights) {
+        hr = IDirect3DSurface9_LockRect(g_height_staging, &locked, NULL, 0);
+        if (FAILED(hr) || !locked.pBits) {
+            if (SUCCEEDED(hr)) IDirect3DSurface9_UnlockRect(g_height_staging);
+            simoder_in_proxy_call--;
+            return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
+        }
+        if (desc.Format == D3DFMT_R32F) {
+            for (row = 0; row < height; ++row) {
+                memcpy((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch,
+                    norm_heights + (size_t)row * (size_t)width, (size_t)width * 4u);
+            }
+        } else {
+            for (row = 0; row < height; ++row) {
+                uint16_t *out_row = (uint16_t *)((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch);
+                const float *in_row = norm_heights + (size_t)row * (size_t)width;
+                for (col = 0; col < width; ++col) {
+                    float v = in_row[col];
+                    if (v < 0.0f) v = 0.0f;
+                    if (v > 1.0f) v = 1.0f;
+                    out_row[col] = (uint16_t)(v * 65535.0f + 0.5f);
+                }
+            }
+        }
+        IDirect3DSurface9_UnlockRect(g_height_staging);
+    }
+
+    if (SUCCEEDED(IDirect3DDevice9_GetRenderTarget(device, 0, &prev_rt0)) && prev_rt0 == dst) {
+        if (SUCCEEDED(IDirect3DDevice9_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backbuf)) && backbuf) {
+            IDirect3DDevice9_SetRenderTarget(device, 0, backbuf);
+            unbound_rt0 = 1;
+        }
+    }
+    hr = IDirect3DDevice9_UpdateSurface(device, g_height_staging, NULL, dst, NULL);
+    if (unbound_rt0) IDirect3DDevice9_SetRenderTarget(device, 0, prev_rt0);
+    if (prev_rt0) IDirect3DSurface9_Release(prev_rt0);
+    if (backbuf) IDirect3DSurface9_Release(backbuf);
+
+    simoder_in_proxy_call--;
+    return (int32_t)hr;
+}
+
+void __cdecl simoder_d3d9_proxy_release_height_staging(void)
+{
+    if (g_height_staging) {
+        IDirect3DSurface9_Release(g_height_staging);
+        g_height_staging = NULL;
+    }
+    g_height_staging_dev = 0;
+    g_height_staging_w = 0;
+    g_height_staging_h = 0;
+    g_height_staging_fmt = D3DFMT_UNKNOWN;
+}
+
+int32_t __cdecl simoder_d3d9_proxy_patch_control_map_rg(
+    uintptr_t device_ptr, uintptr_t texture_ptr, uint32_t width, uint32_t height,
+    const uint8_t *rg_pairs, uint32_t *out_stage)
+{
+    IDirect3DDevice9 *device = (IDirect3DDevice9 *)device_ptr;
+    IDirect3DTexture9 *texture = (IDirect3DTexture9 *)texture_ptr;
+    D3DSURFACE_DESC desc;
+    D3DLOCKED_RECT locked;
+    IDirect3DSurface9 *staging = NULL;
+    IDirect3DSurface9 *dst = NULL;
+    IDirect3DSurface9 *prev_rt[4] = { NULL, NULL, NULL, NULL };
+    IDirect3DSurface9 *backbuf = NULL;
+    IDirect3DBaseTexture9 *prev_tex[8] = { NULL };
+    int unbound_rt[4] = { 0, 0, 0, 0 };
+    int unbound_tex[8] = { 0 };
+    HRESULT hr;
+    uint32_t row, col, i;
+
+    if (out_stage) *out_stage = 0;
+    if (!device || !texture || !rg_pairs || width == 0 || height == 0 ||
+        width > 8192u || height > 8192u) {
+        return (int32_t)D3DERR_INVALIDCALL;
+    }
+    simoder_in_proxy_call++;
+    hr = IDirect3DTexture9_GetLevelDesc(texture, 0, &desc);
+    if (FAILED(hr) || desc.Width != width || desc.Height != height ||
+        desc.Format != D3DFMT_A8R8G8B8 || desc.Pool != D3DPOOL_DEFAULT ||
+        !(desc.Usage & D3DUSAGE_RENDERTARGET)) {
+        if (out_stage) *out_stage = 1;
+        simoder_in_proxy_call--;
+        return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
+    }
+    hr = IDirect3DDevice9_CreateOffscreenPlainSurface(
+        device, width, height, desc.Format, D3DPOOL_SYSTEMMEM, &staging, NULL);
+    if (FAILED(hr) || !staging) {
+        if (out_stage) *out_stage = 2;
+        simoder_in_proxy_call--;
+        return (int32_t)hr;
+    }
+    hr = IDirect3DTexture9_GetSurfaceLevel(texture, 0, &dst);
+    if (FAILED(hr) || !dst) {
+        if (out_stage) *out_stage = 3;
+        IDirect3DSurface9_Release(staging);
+        simoder_in_proxy_call--;
+        return (int32_t)hr;
+    }
+
+    /* Unbind the RT/sampler if still live in the frame (prevents D3DERR_INVALIDCALL on UpdateSurface). */
+    for (i = 0; i < 4u; ++i) {
+        if (SUCCEEDED(IDirect3DDevice9_GetRenderTarget(device, i, &prev_rt[i])) && prev_rt[i] == dst) {
+            if (i == 0u) {
+                if (SUCCEEDED(IDirect3DDevice9_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backbuf)) && backbuf) {
+                    IDirect3DDevice9_SetRenderTarget(device, 0, backbuf);
+                    unbound_rt[0] = 1;
+                }
+            } else {
+                IDirect3DDevice9_SetRenderTarget(device, i, NULL);
+                unbound_rt[i] = 1;
+            }
+        }
+    }
+    for (i = 0; i < 8u; ++i) {
+        if (SUCCEEDED(IDirect3DDevice9_GetTexture(device, i, &prev_tex[i])) &&
+            prev_tex[i] == (IDirect3DBaseTexture9 *)texture) {
+            IDirect3DDevice9_SetTexture(device, i, NULL);
+            unbound_tex[i] = 1;
+        }
+    }
+
+    hr = IDirect3DDevice9_GetRenderTargetData(device, dst, staging);
+    if (FAILED(hr)) {
+        if (out_stage) *out_stage = 4;
+    } else {
+        hr = IDirect3DSurface9_LockRect(staging, &locked, NULL, 0);
+        if (FAILED(hr)) {
+            if (out_stage) *out_stage = 5;
+        } else if (locked.pBits && locked.Pitch >= (INT)(width * 4u)) {
+            for (row = 0; row < height; ++row) {
+                uint8_t *dst_row = (uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch;
+                const uint8_t *src_row = rg_pairs + (size_t)row * (size_t)width * 2u;
+                for (col = 0; col < width; ++col) {
+                    /* A8R8G8B8 on little-endian x86 is [B, G, R, A]. Preserve B and A. */
+                    dst_row[col * 4u + 2u] = src_row[col * 2u];
+                    dst_row[col * 4u + 1u] = src_row[col * 2u + 1u];
+                }
+            }
+            IDirect3DSurface9_UnlockRect(staging);
+            hr = IDirect3DDevice9_UpdateSurface(device, staging, NULL, dst, NULL);
+            if (FAILED(hr) && out_stage) *out_stage = 6;
+        } else {
+            IDirect3DSurface9_UnlockRect(staging);
+            if (out_stage) *out_stage = 5;
+            hr = D3DERR_INVALIDCALL;
+        }
+    }
+
+    /* Restore any unbound sampler / RT slots. */
+    for (i = 0; i < 8u; ++i) {
+        if (unbound_tex[i]) IDirect3DDevice9_SetTexture(device, i, prev_tex[i]);
+        if (prev_tex[i]) IDirect3DBaseTexture9_Release(prev_tex[i]);
+    }
+    for (i = 0; i < 4u; ++i) {
+        if (unbound_rt[i]) IDirect3DDevice9_SetRenderTarget(device, i, prev_rt[i]);
+        if (prev_rt[i]) IDirect3DSurface9_Release(prev_rt[i]);
+    }
+    if (backbuf) IDirect3DSurface9_Release(backbuf);
+    IDirect3DSurface9_Release(dst);
+    IDirect3DSurface9_Release(staging);
+    simoder_in_proxy_call--;
+    return (int32_t)hr;
+}
+
 int32_t __cdecl simoder_d3d9_proxy_upload_rgba8(
     uintptr_t device_ptr, uintptr_t texture_ptr, uint32_t width, uint32_t height,
     const uint8_t *pixels)
@@ -2273,9 +2663,41 @@ int32_t __cdecl simoder_d3d9_proxy_upload_rgba8(
     simoder_in_proxy_call++;
     hr = IDirect3DTexture9_GetLevelDesc(texture, 0, &desc);
     if (FAILED(hr) || desc.Width != width || desc.Height != height ||
-        (desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_X8R8G8B8)) {
+        (desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_X8R8G8B8 &&
+         desc.Format != D3DFMT_R32F)) {
         simoder_in_proxy_call--;
         return (int32_t)D3DERR_INVALIDCALL;
+    }
+    if (desc.Pool == D3DPOOL_DEFAULT && (desc.Usage & D3DUSAGE_RENDERTARGET)) {
+        /* D3D9 forbids UpdateTexture into D3DUSAGE_RENDERTARGET; use UpdateSurface from SYSTEMMEM. */
+        IDirect3DSurface9 *staging = NULL;
+        IDirect3DSurface9 *dst = NULL;
+        hr = IDirect3DDevice9_CreateOffscreenPlainSurface(
+            device, width, height, desc.Format, D3DPOOL_SYSTEMMEM, &staging, NULL);
+        if (SUCCEEDED(hr) && staging) {
+            hr = IDirect3DSurface9_LockRect(staging, &locked, NULL, 0);
+            if (SUCCEEDED(hr)) {
+                if (!locked.pBits || locked.Pitch <= 0 || (size_t)locked.Pitch < row_bytes) {
+                    IDirect3DSurface9_UnlockRect(staging);
+                    IDirect3DSurface9_Release(staging);
+                    simoder_in_proxy_call--;
+                    return (int32_t)D3DERR_INVALIDCALL;
+                }
+                for (row = 0; row < height; ++row) {
+                    memcpy((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch,
+                        pixels + (size_t)row * row_bytes, row_bytes);
+                }
+                IDirect3DSurface9_UnlockRect(staging);
+                hr = IDirect3DTexture9_GetSurfaceLevel(texture, 0, &dst);
+                if (SUCCEEDED(hr) && dst) {
+                    hr = IDirect3DDevice9_UpdateSurface(device, staging, NULL, dst, NULL);
+                    IDirect3DSurface9_Release(dst);
+                }
+            }
+            IDirect3DSurface9_Release(staging);
+        }
+        simoder_in_proxy_call--;
+        return (int32_t)hr;
     }
     if (desc.Pool == D3DPOOL_DEFAULT && !(desc.Usage & D3DUSAGE_DYNAMIC)) {
         /* Upload via a temporary system-memory texture and UpdateTexture. */
@@ -2359,7 +2781,7 @@ int32_t __cdecl simoder_d3d9_proxy_create_shader(
             : IDirect3DDevice9_CreateVertexShader(device, (const DWORD *)bytecode, &vs);
         simoder_in_proxy_call--;
         if (SUCCEEDED(hr) && vs) {
-            note_created_shader(stage, (uintptr_t)vs, is_shadow);
+            note_created_shader(stage, (uintptr_t)vs, is_shadow, 0);
             *out_handle = (uintptr_t)vs;
         }
         return (int32_t)hr;
@@ -2373,7 +2795,7 @@ int32_t __cdecl simoder_d3d9_proxy_create_shader(
             : IDirect3DDevice9_CreatePixelShader(device, (const DWORD *)bytecode, &ps);
         simoder_in_proxy_call--;
         if (SUCCEEDED(hr) && ps) {
-            note_created_shader(stage, (uintptr_t)ps, 0);
+            note_created_shader(stage, (uintptr_t)ps, 0, 0);
             *out_handle = (uintptr_t)ps;
         }
         return (int32_t)hr;

@@ -1370,6 +1370,24 @@ impl IntegratedSimoderRuntime {
         );
         self.set_declared_region_templates(report.declared_templates().clone());
         self.set_declared_region_packages(report.declared_packages().to_vec());
+        // A mixed-size region's generated 128-side regional site-0 state can be rewritten by the
+        // engine's own save at the active larger city profile with no units and no paths. Restore
+        // the generated state before any region is read, so transport survives save/load and the
+        // 128-side layout is preserved; only a stale transport-less rewrite is replaced.
+        let site0_repair = crate::region_engine::repair_stale_region_site0_states(
+            crate::region_engine::simcity_save_root(),
+            report.declared_packages(),
+        );
+        for line in site0_repair.log_lines() {
+            let _ = self.logs.push(
+                timestamp_ms,
+                LogSourceType::Loader,
+                "simoder.region",
+                LogLevel::Info,
+                1,
+                &line,
+            );
+        }
         self.record_region_declaration_failures(report.failures());
         *self.region_declaration_owners.lock() = report
             .applied()
@@ -1416,8 +1434,10 @@ impl IntegratedSimoderRuntime {
     /// persisted so re-enabling restores the same identity. A still-enabled mod whose declaration
     /// fails the re-apply keeps its previous profiles (fail-closed: an already-loaded city is never
     /// stripped); its failure is published to the Mods list and its template/package rows are
-    /// dropped from the new pass. Re-enabling re-reads the declaration from disk, so a toggle is
-    /// also the supported way to apply an edited region mod (script hot reload stays refused).
+    /// dropped from the new pass. Re-enabling re-reads the declaration from disk and re-synthesizes
+    /// its package/templates (live script-edit reloads use hybrid hot-reload: session-safe edits
+    /// apply live, structural active-city edits stage `pending_next_load`, and malformed
+    /// declarations fail closed with `REGION_HOT_RELOAD_REFUSED`).
     ///
     /// Returns `None` before the first startup pass or when the region-declaring set is unchanged.
     pub fn refresh_region_declarations_after_mod_change(

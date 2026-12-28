@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use crate::game_operation_state::{CaptureLedger, OperationScope};
-use crate::renderer_frame::RendererFrame;
+use crate::renderer_frame::{
+    RendererFrame, issue_capture_receipt_if_fresh, stale_frame_allowed,
+};
 use crate::win32_window_dispatch::GameOperationView;
 
 type FrameInterest = extern "C" fn() -> i32;
@@ -38,6 +40,9 @@ static QUEUE: Mutex<CaptureQueue> = Mutex::new(CaptureQueue {
 });
 static FRAME_READY: Condvar = Condvar::new();
 static RECEIPTS: Mutex<CaptureLedger<FrameContext>> = Mutex::new(CaptureLedger::new());
+/// Most recent fresh frame captured in the current window binding, retained for the explicitly
+/// stale minimized-window fallback. Never a receipt source.
+static LAST_FRAME: Mutex<Option<LastFrame>> = Mutex::new(None);
 thread_local! {
     static RENDER_THREAD: Cell<bool> = const { Cell::new(false) };
 }
@@ -76,6 +81,14 @@ struct CapturedFrame {
     frame: RendererFrame,
     captured_at_unix_ms: u64,
     presented_at: Instant,
+}
+
+/// A previously captured fresh frame that may be re-encoded as a stale fallback.
+struct LastFrame {
+    context: FrameContext,
+    captured_at_unix_ms: u64,
+    presented_at: Instant,
+    frame: RendererFrame,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +150,7 @@ pub(crate) struct ScopedCapture {
     id: u64,
     context: FrameContext,
     presented_at: Instant,
+    fresh: bool,
     pub(crate) response: String,
 }
 
@@ -146,11 +160,28 @@ impl ScopedCapture {
         self.context.is_current()
     }
 
+    /// Whether this capture presented a new frame (`false` for the explicitly stale minimized
+    /// last-frame fallback, which must never issue a capture receipt).
+    pub(crate) const fn fresh(&self) -> bool {
+        self.fresh
+    }
+
     /// Retain the receipt only once the capture bytes fit in the caller's output buffer.
+    ///
+    /// Stale captures (`!self.fresh`) are ignored internally so they can never enter `RECEIPTS`
+    /// regardless of caller checks.
     pub(crate) fn issue(self, scope: OperationScope) {
-        RECEIPTS
-            .lock()
-            .issue(self.id, scope, self.context, self.presented_at);
+        if !self.fresh {
+            return;
+        }
+        issue_capture_receipt_if_fresh(
+            &mut RECEIPTS.lock(),
+            self.fresh,
+            self.id,
+            scope,
+            self.context,
+            self.presented_at,
+        );
     }
 }
 
@@ -163,12 +194,15 @@ pub(crate) fn capture_receipt_valid(scope: OperationScope, id: u64) -> bool {
 
 /// Wait for a new frame while keeping geometry independent of the window dispatch queue.
 pub(crate) fn capture_scoped(deadline: Instant) -> Option<ScopedCapture> {
-    if crate::win32_window_dispatch::game_window_minimized() {
+    let context = FrameContext::snapshot();
+    if !context.is_current() {
         return None;
     }
-    let context = FrameContext::snapshot();
+    if crate::win32_window_dispatch::game_window_minimized() {
+        return stale_capture(context);
+    }
     let window = context.window;
-    if !context.is_current() || window.is_current() || RENDER_THREAD.with(Cell::get) {
+    if window.is_current() || RENDER_THREAD.with(Cell::get) {
         return None;
     }
     let mut queue = QUEUE.lock();
@@ -194,11 +228,48 @@ pub(crate) fn capture_scoped(deadline: Instant) -> Option<ScopedCapture> {
         return None;
     };
     let response = frame.frame.reply(id, frame.captured_at_unix_ms)?;
-    (request.context.is_current() && Instant::now() < deadline).then_some(ScopedCapture {
+    if !(request.context.is_current() && Instant::now() < deadline) {
+        return None;
+    }
+    // Remember the last fresh frame only while its window binding is still current, so a stale
+    // fallback can never cross a window generation.
+    *LAST_FRAME.lock() = Some(LastFrame {
+        context: request.context,
+        captured_at_unix_ms: frame.captured_at_unix_ms,
+        presented_at: frame.presented_at,
+        frame: frame.frame,
+    });
+    Some(ScopedCapture {
         id,
         context: request.context,
         presented_at: frame.presented_at,
         response,
+        fresh: true,
+    })
+}
+
+/// Build an explicitly stale capture for a minimized window from the last fresh frame in the same
+/// window binding. Returns `None` when no such frame exists within the bounded stale age; the new
+/// identifier is never added to the capture-receipt ledger.
+fn stale_capture(context: FrameContext) -> Option<ScopedCapture> {
+    let last = LAST_FRAME.lock();
+    let last = last.as_ref()?;
+    let now = Instant::now();
+    let same_binding = last.context.window == context.window && context.window.is_bound();
+    if !stale_frame_allowed(now, last.presented_at, same_binding) {
+        return None;
+    }
+    let age_ms = now.saturating_duration_since(last.presented_at).as_millis() as u64;
+    let id = QUEUE.lock().allocate_id()?;
+    let response = last
+        .frame
+        .reply_stale(id, last.captured_at_unix_ms, age_ms)?;
+    Some(ScopedCapture {
+        id,
+        context,
+        presented_at: last.presented_at,
+        response,
+        fresh: false,
     })
 }
 

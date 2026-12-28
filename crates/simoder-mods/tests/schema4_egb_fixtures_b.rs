@@ -8,8 +8,8 @@ mod common;
 use common::egb_assert::*;
 use common::egb_fixtures::*;
 use simoder_mods::schema4::{
-    IDENTITY_ROTATION, REGION_UNIT_MAP_HALF, SCHEMATIC_UNIT_Z, UnitOptions, UnitTable,
-    build_regional_egb,
+    IDENTITY_ROTATION, REGION_UNIT_MAP_HALF, SCHEMATIC_UNIT_Z, UNIT_FLAG_SCALE, UnitOptions,
+    UnitTable, build_regional_egb,
 };
 
 #[test]
@@ -28,7 +28,9 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
         assert_eq!(unit.rotation, IDENTITY_ROTATION);
         assert_eq!(unit.uid, CITY_UID_BASE + index as u32);
         assert_eq!(unit.site_uid(), None);
-        assert_eq!(unit.flags, 14);
+        // Fixture B cities are 8 km (box half 4096): the region-view plot anchor carries scale 4.0.
+        assert_eq!(unit.flags, 14 | UNIT_FLAG_SCALE);
+        assert_eq!(unit.scale, 4.0);
         assert_eq!(unit.control16, [0, 0, 0xFFFF_FFFF, 0]);
         assert_eq!(unit.bins.len(), 22, "retail anchor 22-bin table");
         assert_map_xy(unit, REGION_UNIT_MAP_HALF);

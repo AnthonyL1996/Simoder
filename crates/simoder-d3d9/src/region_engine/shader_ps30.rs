@@ -206,6 +206,53 @@ pub fn copy_control_map_program_kind(program: &[u8], control_rt_side: u32) -> Op
         .then_some("patched")
 }
 
+/// Whether `bytecode` is a compiled `ps_3_0` `copyControlMapToHeightMap` shader (either the
+/// canonical neutral 4-tap body for any control-map side or the verified retail stock body).
+///
+/// Used at `IDirect3DDevice9::CreatePixelShader` to tag handles for runtime `s14 = D3DTEXF_POINT`
+/// enforcement without heap allocation or false positives on unrelated shaders.
+pub fn is_copy_control_map_ps30_words(bytecode: &[u32]) -> bool {
+    if bytecode.first() != Some(&0xFFFF_0300) {
+        return false;
+    }
+    let mut idx = 1usize;
+    while idx < bytecode.len() {
+        let word = bytecode[idx];
+        if (word & 0xFFFF) != 0xFFFE {
+            break;
+        }
+        let Some(step) = 1usize.checked_add(((word >> 16) & 0x7FFF) as usize) else {
+            return false;
+        };
+        let Some(next) = idx.checked_add(step) else {
+            return false;
+        };
+        if next >= bytecode.len() {
+            return false;
+        }
+        idx = next;
+    }
+    let body = &bytecode[idx..];
+    if body.len() == COPY_CONTROL_MAP_BODY_WORDS {
+        // Side-parameterized `def` immediate slots: c0.x (2), c0.w (5), c2.x (14), c2.z (16).
+        let neutral_match = body
+            .iter()
+            .zip(COPY_CONTROL_MAP_NEUTRAL_BODY.iter())
+            .enumerate()
+            .all(|(i, (actual, expected))| matches!(i, 2 | 5 | 14 | 16) || actual == expected);
+        if neutral_match {
+            return true;
+        }
+    }
+    let stock = COPY_CONTROL_MAP_STOCK_BODY;
+    let stock_words = stock.len() / 4;
+    stock.len().is_multiple_of(4)
+        && body.len() == stock_words
+        && body.iter().zip(stock.as_chunks::<4>().0).all(|(w, chunk)| {
+            *w == u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+        })
+}
+
 /// Default/canonical control-map side baked into `COPY_CONTROL_MAP_NEUTRAL_BODY` before
 /// [`copy_control_map_ps30_words`] patches the active side (`2048` = retail 4 km control side).
 pub const COPY_CONTROL_MAP_DEFAULT_CONTROL_RT_SIDE: u32 = 2048;
@@ -753,5 +800,36 @@ mod tests {
             );
         }
         assert_eq!(SHADER_PATCH_DISABLE_ENV, "SIMODER_DISABLE_SHADER_PATCH");
+    }
+
+    #[test]
+    fn copy_control_map_ps30_matcher_recognizes_neutral_and_stock_bodies_only() {
+        for side in [2048u32, 4096, 8192] {
+            let words = copy_control_map_ps30_words(side);
+            assert!(
+                is_copy_control_map_ps30_words(&words),
+                "neutral body for side={side} must match"
+            );
+            // Also accept a leading comment block (`CTAB`-style).
+            let mut commented = vec![0xFFFF_0300, (2u32 << 16) | 0xFFFE, 0x4241_5443, 0];
+            commented.extend_from_slice(&words[1..]);
+            assert!(
+                is_copy_control_map_ps30_words(&commented),
+                "comment-prefixed neutral body for side={side} must match"
+            );
+        }
+
+        // Retail stock body wrapped in ps_3_0 header.
+        let mut stock_words = vec![0xFFFF_0300];
+        for chunk in COPY_CONTROL_MAP_STOCK_BODY.as_chunks::<4>().0 {
+            stock_words.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        assert!(is_copy_control_map_ps30_words(&stock_words));
+
+        // Unrelated and truncated streams must not match.
+        assert!(!is_copy_control_map_ps30_words(&[0xFFFF_0300, 0x0000_FFFF]));
+        assert!(!is_copy_control_map_ps30_words(&[0xFFFE_0300, 0x0000_FFFF]));
+        let truncated = copy_control_map_ps30_words(4096);
+        assert!(!is_copy_control_map_ps30_words(&truncated[..truncated.len() - 1]));
     }
 }

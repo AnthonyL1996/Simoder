@@ -89,12 +89,13 @@ pub(crate) fn limits() -> ObservationLimits {
     *LIMITS.get_or_init(ObservationLimits::from_env)
 }
 /// Stable list of observation kinds available in this build.
-pub(crate) const OBSERVATION_KINDS: [&str; 5] = [
+pub(crate) const OBSERVATION_KINDS: [&str; 6] = [
     "host-status",
     "region-load",
     "surface-lane",
     "runtime",
     "logs",
+    "terrain-probe",
 ];
 
 /// Failure of one observation request; mapped to an `SdResult` by the ABI callback.
@@ -133,6 +134,16 @@ pub(crate) fn publish_build_assessment(build: Option<&BuildAssessment>) {
 /// Read the published build assessment, if any.
 fn build_info() -> Option<host_status::BuildInfo> {
     BUILD_INFO.lock().clone()
+}
+
+/// Whether the loader published a verified retail `SimCity.exe` build fingerprint for this process.
+///
+/// Used as the build gate for native interaction seams: an absent or unverified assessment keeps
+/// every unqualified native seam fail-closed. Only the x86 retail target compiles a native
+/// interaction seam, so the helper exists only there.
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+pub(crate) fn verified_game_build() -> bool {
+    build_info().is_some_and(|info| info.verified_file)
 }
 
 /// Current Unix time in milliseconds.
@@ -182,6 +193,10 @@ pub(crate) fn snapshot(
             runtime::snapshot_at(now)
         }
         "logs" => logs::snapshot(request, logs_dir, now),
+        "terrain-probe" => {
+            ensure_empty_request(kind, request)?;
+            Ok(crate::region_engine::height_probe::diagnostics_snapshot(now))
+        }
         _ => Err(ObservationError::invalid(format!(
             "unknown observation kind '{kind}'"
         ))),
@@ -217,7 +232,7 @@ mod tests {
         let status = snapshot("host-status", &json!({}), root.path()).unwrap();
         assert_eq!(status["available"], true);
         assert_eq!(status["schemaVersion"], 1);
-        assert_eq!(status["observation"]["kinds"].as_array().unwrap().len(), 5);
+        assert_eq!(status["observation"]["kinds"].as_array().unwrap().len(), 6);
         let region = snapshot("region-load", &json!({}), root.path()).unwrap();
         assert_eq!(region["available"], true);
         assert_eq!(region["capacity"], 32);

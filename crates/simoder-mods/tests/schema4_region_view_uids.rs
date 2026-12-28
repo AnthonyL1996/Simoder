@@ -16,9 +16,10 @@ use common::schema4::{
 };
 use simoder_mods::schema4::{
     AllocationState, CITY_BOX_ID, GREAT_WORK_AUX_ID, GREAT_WORK_CITY_PROXY_ID, GREAT_WORK_SITE_ID,
-    GeneratedState, NORTH_PLOT_AUX_ID, REGION_VIEW_BOX_UID_BASE, REGION_VIEW_BOX_UID_LIMIT,
-    SHARED_PLOT_ANCHOR_ID, SIMODER_CITY_UID_BASE, SITE_UID_BIN_KEY, SOUTH_PLOT_AUX_ID,
-    SparseUnitTable, decode_state_prefix, gunzip_state, prepare_schema4_mod,
+    GeneratedState, NORTH_PLOT_AUX_ID, REGION_PLOT_BASE_HALF_METERS, REGION_VIEW_BOX_UID_BASE,
+    REGION_VIEW_BOX_UID_LIMIT, SHARED_PLOT_ANCHOR_ID, SIMODER_CITY_UID_BASE, SITE_UID_BIN_KEY,
+    SOUTH_PLOT_AUX_ID, SparseUnitTable, UNIT_FLAG_SCALE, decode_state_prefix, gunzip_state,
+    prepare_schema4_mod,
 };
 
 const REGION: &str = "poznan-shape";
@@ -255,7 +256,8 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
         24,
         "5 anchors + 3 GW sites + 6 GW aux + 10 plot aux"
     );
-    // Plot anchors carry the city uid and the 22 retail anchor bins; no cluster marker family
+    // Plot anchors carry the city uid, the 22 retail anchor bins and the city's region-view plot
+    // scale (a 2 km anchor keeps retail flags 14 / no scale); no cluster marker family
     // (0xCF251A6B / 0xD804F93F / 0xDD4FA6FA) is emitted for a road-authored region.
     assert!(
         region_table
@@ -281,7 +283,11 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
         .filter(|unit| unit.id == SHARED_PLOT_ANCHOR_ID)
     {
         assert_eq!(anchor.bins.len(), 22, "anchor 22-bin table");
-        assert_eq!(anchor.flags, 14);
+        assert_eq!(
+            anchor.flags & !UNIT_FLAG_SCALE,
+            14,
+            "anchor keeps the retail rotation/position/reserved flags"
+        );
         assert_eq!(anchor.control16, [0, 0, 0xFFFF_FFFF, 0]);
         assert_eq!(
             anchor.bins.iter().find(|(key, _)| *key == 0xEAFB_3FE5),
@@ -299,7 +305,7 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
             .iter()
             .position(|(name, _, _, _)| *name == city.city.as_str())
             .unwrap_or_else(|| panic!("unknown mounted city {}", city.city));
-        let (name, x, y, _) = CITIES[source_index];
+        let (name, x, y, size) = CITIES[source_index];
         let expected_z = EXPECTED_ANCHOR_Z[source_index];
         let anchor_slot = region_table
             .table
@@ -308,6 +314,27 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
             .position(|unit| unit.id == SHARED_PLOT_ANCHOR_ID && unit.uid == city.city_uid)
             .unwrap_or_else(|| panic!("{name}: missing plot anchor with city uid"));
         let anchor = &region_table.table.units[anchor_slot];
+        // The native region-view plot border/pick box is sized from the region EcoGame's retail
+        // 2 km PlayArea transformed by the anchor; larger cities carry their footprint factor on
+        // the anchor scale (4 km -> 2.0, 8 km -> 4.0). 2 km anchors keep the retail record.
+        if size > 2048 {
+            assert_eq!(
+                anchor.flags,
+                14 | UNIT_FLAG_SCALE,
+                "{name}: larger footprint sets the anchor scale flag"
+            );
+            assert_eq!(
+                anchor.scale,
+                size as f32 / (2.0 * REGION_PLOT_BASE_HALF_METERS),
+                "{name}: region-view plot scale = extent / 2048"
+            );
+        } else {
+            assert_eq!(
+                anchor.flags, 14,
+                "{name}: 2 km anchor keeps the retail flags (no scale field)"
+            );
+            assert_eq!(anchor.scale, 1.0, "{name}: 2 km anchor scale stays 1.0");
+        }
         assert_eq!(
             anchor.position,
             [x as f32, y as f32, expected_z],

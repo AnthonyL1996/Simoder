@@ -43,6 +43,12 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_NCHITTEST: u32 = 0x0084;
 const WM_TIMER: u32 = 0x0113;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_SYSKEYDOWN: u32 = 0x0104;
+const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_SHIFT: i32 = 0x10;
+const MAX_PENDING_KEYBINDS: usize = 16;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -424,6 +430,68 @@ impl Drop for ActiveCallGuard {
     }
 }
 
+static PENDING_KEYBINDS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn pending_keybinds() -> &'static Mutex<VecDeque<String>> {
+    PENDING_KEYBINDS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Convert a Win32 virtual key + modifier state into a canonical Simoder chord string
+/// (e.g. `"F1"`, `"Ctrl+Alt+G"`). Returns `None` for bare modifier keys or unsupported keys.
+pub(crate) fn format_vk_chord(vk: u32, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
+    let key = match vk {
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x20 => "Space".to_string(),
+        0x09 => "Tab".to_string(),
+        0x0D => "Enter".to_string(),
+        0x1B => "Esc".to_string(),
+        0x08 => "Backspace".to_string(),
+        0x2D => "Insert".to_string(),
+        0x2E => "Delete".to_string(),
+        0x24 => "Home".to_string(),
+        0x23 => "End".to_string(),
+        0x21 => "PageUp".to_string(),
+        0x22 => "PageDown".to_string(),
+        0x25 => "Left".to_string(),
+        0x26 => "Up".to_string(),
+        0x27 => "Right".to_string(),
+        0x28 => "Down".to_string(),
+        // Canonical names matching `simoder_mods::keybinds::KeyChord` and Base UI capture (`forms.ts`).
+        0xBA => "Semicolon".to_string(),
+        0xBB => "Equal".to_string(),
+        0xBC => "Comma".to_string(),
+        0xBD => "Minus".to_string(),
+        0xBE => "Period".to_string(),
+        0xBF => "Slash".to_string(),
+        0xC0 => "Backquote".to_string(),
+        0xDB => "BracketLeft".to_string(),
+        0xDC => "Backslash".to_string(),
+        0xDD => "BracketRight".to_string(),
+        0xDE => "Quote".to_string(),
+        _ => return None,
+    };
+    let mut parts = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+/// Drain queued physical key chords captured by `router_wndproc`.
+pub(crate) fn take_pending_keybinds() -> Vec<String> {
+    let mut q = pending_keybinds().lock();
+    q.drain(..).collect()
+}
+
 // SAFETY: WndProc installed as the subclass router; Windows invokes it with a live `HWND`, message, and arguments on the owning thread, and only validated messages are forwarded.
 unsafe extern "system" fn router_wndproc(
     hwnd: Hwnd,
@@ -452,6 +520,20 @@ unsafe extern "system" fn router_wndproc(
         }
         if msg == WM_DESTROY || msg == WM_NCDESTROY {
             detach_bound_window(hwnd_val);
+        } else if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (lparam & (1isize << 30)) == 0 {
+            // Capture physical key press without auto-repeat; Luau dispatch runs safely on the UI sync tick.
+            // SAFETY: Queries current modifier key state on the owning window thread.
+            let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL) } < 0;
+            // SAFETY: Queries current modifier key state on the owning window thread.
+            let alt = unsafe { GetAsyncKeyState(VK_MENU) } < 0;
+            // SAFETY: Queries current modifier key state on the owning window thread.
+            let shift = unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
+            if let Some(chord) = format_vk_chord(wparam as u32, ctrl, alt, shift) {
+                let mut q = pending_keybinds().lock();
+                if q.len() < MAX_PENDING_KEYBINDS {
+                    q.push_back(chord);
+                }
+            }
         } else if msg == WM_APP_SIMODER_SYNC || (msg == WM_TIMER && wparam == SIMODER_UI_TIMER_ID) {
             LAST_TICK_MS.store(crate::win32_console::unix_time_ms(), Ordering::Release);
             drain_pending_js_evals(hwnd_val);
@@ -533,9 +615,10 @@ unsafe extern "system" fn router_wndproc(
         }
     }
 
-    // SAFETY: Forwards message to captured original `WNDPROC` (or `DefWindowProcW`).
+    let router_addr = (router_wndproc as WndProcFn as usize) as isize;
+    // SAFETY: Forwards message to captured original `WNDPROC` (or `DefWindowProcW`), never itself.
     let result = unsafe {
-        if orig != 0 {
+        if orig != 0 && orig != router_addr {
             let previous: WNDPROC = std::mem::transmute(orig);
             CallWindowProcW(previous, hwnd, msg, wparam, lparam)
         } else {
@@ -732,8 +815,9 @@ pub fn current_bound_window() -> usize {
 /// Whether the bound game window is currently minimized.
 ///
 /// A minimized window cannot deliver a fresh presentation to the renderer capture path, so the
-/// capture reports `no_frame` instead of waiting for a frame the minimized game will not present.
-/// An obscured or occluded window is *not* minimized and keeps capturing normally.
+/// capture falls back to the bounded stale last frame in the same window binding (while at most
+/// 5 minutes old) or reports `no_frame` when none is available. An obscured or occluded window is
+/// *not* minimized and keeps capturing normally.
 pub(crate) fn game_window_minimized() -> bool {
     let window = current_bound_window();
     // SAFETY: `IsIconic` only inspects the window state; an invalid or unused handle returns zero.
@@ -804,8 +888,10 @@ pub fn bind_game_window(hwnd_val: usize) -> bool {
         SetLastError(0);
         let router_ptr: WndProcFn = router_wndproc;
         let prev = set_wnd_long(hwnd, GWLP_WNDPROC, (router_ptr as usize) as isize);
-        if prev == 0 && GetLastError() != 0 {
-            let _ = RemovePropW(hwnd, prop_name().as_ptr());
+        if (prev == 0 && GetLastError() != 0) || prev == (router_ptr as usize) as isize {
+            if prev == 0 {
+                let _ = RemovePropW(hwnd, prop_name().as_ptr());
+            }
             return false;
         }
         ORIGINAL_WNDPROC.store(prev, Ordering::Release);
@@ -841,13 +927,21 @@ pub fn ensure_window_dispatch_healthy(hwnd_val: usize) -> Option<&'static str> {
     let current_proc = unsafe { get_wnd_long(hwnd, GWLP_WNDPROC) };
     let router_ptr: WndProcFn = router_wndproc;
     if current_proc != ((router_ptr as usize) as isize) {
-        CURRENT_HWND.store(0, Ordering::Release);
-        CURRENT_TID.store(0, Ordering::Release);
-        ORIGINAL_WNDPROC.store(0, Ordering::Release);
-        if bind_game_window(hwnd_val) {
-            return Some("WNDPROC replaced");
+        // If our subclass property is still stamped on `hwnd`, another module (for example
+        // an overlay) chained in front of `router_wndproc`. Re-subclassing on top of it creates
+        // a `router -> overlay -> router` cycle and instant `0xC00000FD` STACK_OVERFLOW.
+        // SAFETY: Queries property stamped on the verified live `HWND`.
+        let still_in_chain =
+            unsafe { GetPropW(hwnd, prop_name().as_ptr()) as usize } == hwnd_val;
+        if !still_in_chain {
+            CURRENT_HWND.store(0, Ordering::Release);
+            CURRENT_TID.store(0, Ordering::Release);
+            ORIGINAL_WNDPROC.store(0, Ordering::Release);
+            if bind_game_window(hwnd_val) {
+                return Some("WNDPROC replaced");
+            }
+            return None;
         }
-        return None;
     }
     // SAFETY: Re-arms `SIMODER_UI_TIMER_ID` and posts an immediate wake on the verified `HWND`.
     unsafe {
@@ -1029,5 +1123,30 @@ mod tests {
         assert!(is_excluded_auxiliary_window_class("WryHost"));
         assert!(is_excluded_auxiliary_window_class("Chrome_WidgetWin_0"));
         assert!(!is_excluded_auxiliary_window_class("SimCityAppWindow"));
+    }
+
+    #[test]
+    fn format_vk_chord_matches_canonical_key_chord_tokens() {
+        for (vk, raw) in [
+            (0x08, "Backspace"),
+            (0x25, "Left"),
+            (0x26, "Up"),
+            (0x27, "Right"),
+            (0x28, "Down"),
+            (0xBA, ";"),
+            (0xBB, "="),
+            (0xBC, ","),
+            (0xBD, "-"),
+            (0xBE, "."),
+            (0xBF, "/"),
+            (0xC0, "`"),
+            (0xDB, "["),
+            (0xDC, "\\"),
+            (0xDD, "]"),
+            (0xDE, "'"),
+        ] {
+            let expected = simoder_mods::KeyChord::parse(raw).unwrap().canonical();
+            assert_eq!(format_vk_chord(vk, false, false, false).as_deref(), Some(expected.as_str()));
+        }
     }
 }

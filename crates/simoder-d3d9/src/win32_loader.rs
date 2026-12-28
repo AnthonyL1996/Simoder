@@ -195,6 +195,7 @@ pub fn shutdown_loaded_native_modules() {
     shutdown_in_memory_raw_resources();
     crate::win32_dev_ui::shutdown_dev_ui_mods();
     shutdown_admitted_native_owners();
+    crate::vehicle_path_pool_fix::uninstall_vehicle_path_pool_resize_fix();
     crate::hooks::slot_hooks::shutdown();
     crate::win32_eawebkit_debuglog_hook::uninstall_eawebkit_debuglog_hook();
     crate::win32_ods_hook::uninstall_output_debug_string_hooks();
@@ -379,6 +380,22 @@ fn run_bootstrap_worker() {
                         LogSourceType::Loader,
                         "simoder.region_engine",
                         &error,
+                    ),
+                }
+                match crate::vehicle_path_pool_fix::install_vehicle_path_pool_resize_fix() {
+                    Ok(slot_va) => emit_log(
+                        LogLevel::Info,
+                        LogSourceType::Loader,
+                        "simoder.stability",
+                        &format!(
+                            "Installed SC::cVehiclePathPool::Resize heap relocation fix (vtable slot 0x{slot_va:08X})"
+                        ),
+                    ),
+                    Err(error) => emit_log(
+                        LogLevel::Warning,
+                        LogSourceType::Loader,
+                        "simoder.stability",
+                        &format!("SC::cVehiclePathPool::Resize fix skipped: {error}"),
                     ),
                 }
             }

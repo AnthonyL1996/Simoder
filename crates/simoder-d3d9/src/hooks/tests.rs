@@ -525,8 +525,8 @@ fn fixed_base_refuses_override_and_block_but_composes_pre_post() {
     );
     assert_eq!(
         registry.len(),
-        44,
-        "ten base nodes plus thirty-four patch records"
+        53,
+        "ten base nodes plus forty-three patch records"
     );
     let base_records: Vec<HookRecord> = registry
         .list()

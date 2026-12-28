@@ -40,7 +40,7 @@ pub use {
         R7_CONTOUR_UV, R7_STAMP_BODY, R7_STAMP_FNV1A64, RETAIL_CONTOUR_FNV1A64, RETAIL_CONTOUR_UV,
         RETAIL_STAMP_FNV1A64, TerrainLodProgramRevision, fnv1a64, patch_terrain_lod_programs,
         patch_terrain_lod_programs_for_f0, patch_terrain_lod_programs_for_f0_with_contour_mode,
-        terrain_lod_program_revision,
+        terrain_lod_program_revision, try_rewrite_runtime_stamp_ps30,
     },
     swarm_wind::{build_swarm_wind_raw_resources, expand_swarm_wind_bounds},
 };

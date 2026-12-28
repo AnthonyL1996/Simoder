@@ -286,18 +286,31 @@ fn finish_services(finishes: Vec<Function>, commit: bool) -> Result<(), String> 
 }
 
 impl BaseRuntimeHost {
-    /// Stage every mod registration and replace native effects only after the caller
-    /// rechecks the effective package and accepts the complete draft. Rejection retains the
-    /// previous resolver, catalog, callbacks, visible UI and keybinds.
-    /// Reload one Luau mod generation, unless the mod declares a region.
+    /// Reload one Luau mod generation using hybrid live region-reload safety.
     ///
-    /// A mod whose root declares a region (legacy `region.toon` or schema-4 `mod.toml`) is refused
-    /// **before** any staging work: the live generation, its callbacks and the owner's region
-    /// profiles stay untouched, nothing is executed and the named
-    /// [`REGION_HOT_RELOAD_REFUSED`] reason is returned for the
-    /// caller to log. This is the fail-closed guard until region reload lands; see
-    /// `region_reload`. Non-region mods (including schema-2/3 script, UI and prop mods
-    /// without `region.toon`) keep the normal reload path.
+    /// Stage every mod registration and replace native effects only after the caller rechecks the
+    /// effective package and accepts the complete draft. Rejection retains the previous resolver,
+    /// catalog, callbacks, visible UI, keybinds, and region profiles.
+    ///
+    /// For region-declaring mods (legacy `region.toon` or Schema 4 `mod.toml`), the declaration is
+    /// re-read and validated **before** reading scripts, staging a draft, or running `onEnable`:
+    ///
+    /// - **Malformed / invalid declaration**: fails closed immediately with a named
+    ///   [`REGION_HOT_RELOAD_REFUSED`] error; the previous generation and live profiles stay
+    ///   completely untouched.
+    /// - **No active city loaded (menu / region view)**: applies the reloaded declaration live
+    ///   alongside the new Luau generation without pruning declared region profiles.
+    /// - **Active city loaded — session-safe reload**: applies the new Luau generation and any
+    ///   updated non-active city/region declarations live while keeping the active city's live
+    ///   profile and scalars intact (zero silent degradation to `2048 m`).
+    /// - **Active city loaded — structural change to the active city**: publishes the new Luau
+    ///   generation consistently (or rolls back everything on script/publish failure), preserves
+    ///   the active city's live profile untouched in memory, stages the updated declaration as
+    ///   `pending_next_load` (promoted automatically on return to menu or next city load), and
+    ///   emits a structured [`crate::region_engine::REGION_RELOAD_PENDING_NEXT_LOAD`] warning plus
+    ///   queryable [`crate::region_engine::RegionReloadStatus`].
+    ///
+    /// Non-region mods keep the standard scripted reload path (`ScriptedOnly`).
     pub fn reload_luau_mod(
         &self,
         mod_id: &str,
@@ -306,14 +319,15 @@ impl BaseRuntimeHost {
         entry: &Path,
         publish: impl FnOnce(ModReloadDraft) -> Result<(), String>,
     ) -> Result<(), String> {
-        // Fail closed BEFORE reading scripts, staging a draft, executing `onEnable`, swapping
-        // catalogs or publishing a profile replacement: a reload of a region-declaring mod would
-        // exact-replace the owner's profiles and prune the declared region profile.
-        if let Some(reason) =
-            super::region_reload::region_reload_decision(root).refusal_reason(mod_id)
-        {
-            return Err(reason);
-        }
+        // Re-read and validate region declarations BEFORE reading scripts, staging a draft,
+        // executing `onEnable`, swapping catalogs, or mutating any profile: a malformed
+        // declaration fails closed immediately and keeps the previous generation + profiles.
+        let region_reload = super::region_reload::evaluate_region_hot_reload(
+            mod_id,
+            generation,
+            root,
+            crate::region_engine::global_region_registry(),
+        )?;
         let scripts_root = root.join("scripts");
         let (scripts, key) = if let Ok(relative) = entry.strip_prefix(&scripts_root) {
             let key = relative.with_extension("");
@@ -380,7 +394,9 @@ impl BaseRuntimeHost {
         // Remove the old shared-registry entries while staging so external callers cannot
         // resolve a generation that is being replaced; restore them if the candidate fails.
         let interface_snapshot = self.take_owner_interfaces(mod_id);
-        *self.reload_draft.lock() = Some(ModReloadDraft::new(mod_id, generation));
+        let mut draft = ModReloadDraft::new(mod_id, generation);
+        draft.region_reload = region_reload;
+        *self.reload_draft.lock() = Some(draft);
         Self::bound_candidate_execution(&lua);
         let mut pending_lifecycle = None;
         let initialized = self.initialize_mod(

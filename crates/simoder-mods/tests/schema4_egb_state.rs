@@ -30,25 +30,25 @@ struct StatePin {
 }
 
 const REGION_A_MIN_PIN: StatePin = StatePin {
-    raw_len: 2_194_232,
-    raw_sha: "05e007e7a257581f5f176e86785239d23c4460555d1970e31526740679f7f857",
-    packed_len: 18_496,
-    packed_sha: "5a66a27fceb9cb2a5d2d4afef99dcbe5e32d0dad295c7192117d200c4e212541",
-    unit_sha: "fca8858bddd0461b3cb28050e8003c0470aa9146fe6032aaca65d6c479df5e21",
+    raw_len: 2_194_256,
+    raw_sha: "7ef79affbb702d7df35b936ece9c3e50775090df03e9914707a5178328764e7e",
+    packed_len: 18_507,
+    packed_sha: "4b6122588d8ebb5b421824d82f29cebb74c62433464213b25f728b3d808037f7",
+    unit_sha: "0b86d5f0d7f4b45aade7b8d1f15fc4faff4ed29e83df1cc7c48be97dfe0e03d9",
 };
 const REGION_A_FULL_PIN: StatePin = StatePin {
-    raw_len: 2_223_356,
-    raw_sha: "456405c2eae9d58eb3dc29a8d0559e294ce173349acaeaa547e097069274cbe0",
-    packed_len: 21_735,
-    packed_sha: "40ed81da8d5b341447fc855ad549ff7089774a5e9950434bf62a382840db2422",
-    unit_sha: "60b323c9d9d899b8e1ce705373b1b2f7caaa97452880cb96c059ccc02023fa70",
+    raw_len: 2_223_380,
+    raw_sha: "0d6c660a8e6eb208b71310a25621d6b37781330df709c0d43b85aeadd53371b0",
+    packed_len: 21_747,
+    packed_sha: "28cf6dab191915f1ed238cba352d9e3d4865e39b3f06d08ca5b24372086ea149",
+    unit_sha: "6f69bce54b1d14e146e8e93bd0ceddf4e0d76908da7c275146947e8eee5f8a9a",
 };
 const REGION_B_MIN_PIN: StatePin = StatePin {
-    raw_len: 2_198_822,
-    raw_sha: "63db9d832fa569890125ed48a4d9fdd66ad02ce865a1418eebbc076770d3932d",
-    packed_len: 19_030,
-    packed_sha: "2c37851197e5502129533781108e485eb92f6ae6fc55bdc3a484e4667ea7e23b",
-    unit_sha: "cd164b8310cc35e1660a9be34254bcb1d09189a47afbb84f3b87a9bffdef9f74",
+    raw_len: 2_198_846,
+    raw_sha: "5a67fc817ee3746b320b3bfc7f72a9cc416ef9d154660ec48cbfd27d9a57fe00",
+    packed_len: 19_040,
+    packed_sha: "e5247d51114a67ef9b1c245006691b03e7e664ad34d27eb52be8c493b95b6965",
+    unit_sha: "e4b042dfba9e83b2744a0ee01a02cac90f3e6403caf610cb2769c18e36c83606",
 };
 const CITY_A_FULL_0_PIN: StatePin = StatePin {
     raw_len: 34_685_476,

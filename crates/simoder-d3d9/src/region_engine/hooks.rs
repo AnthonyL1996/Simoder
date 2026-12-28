@@ -310,11 +310,221 @@ type SendRegionLoadResultFn = unsafe extern "stdcall" fn(u32) -> u32;
 type EndRegionLoadFn = unsafe extern "thiscall" fn(usize, u32, u32) -> u32;
 type ForestTopDownTexturesFn = unsafe extern "thiscall" fn(usize, u32, u32);
 type TerrainPageUpdateFn = unsafe extern "thiscall" fn(usize, u32, u32);
+type CameraBaseUpdateFn = unsafe extern "thiscall" fn(usize, u32);
+type TextureManagerCreateFn =
+    unsafe extern "thiscall" fn(usize, u32, u32, u32, u32, u32, u32, u32, u32);
+type UpdateHeightMapRelFn = unsafe extern "thiscall" fn(usize, u32, u32, u32, u32, u32);
+type UpdateHeightMapAbsFn = unsafe extern "thiscall" fn(usize, u32, u32, u32, u32);
 
 static ORIG_SEND_REGION_LOAD_RESULT: OnceLock<SendRegionLoadResultFn> = OnceLock::new();
 static ORIG_END_REGION_LOAD: OnceLock<EndRegionLoadFn> = OnceLock::new();
 static ORIG_FOREST_TOP_DOWN_TEXTURES: OnceLock<ForestTopDownTexturesFn> = OnceLock::new();
 static ORIG_TERRAIN_PAGE_UPDATE: OnceLock<TerrainPageUpdateFn> = OnceLock::new();
+static ORIG_CAMERA_BASE_UPDATE: OnceLock<CameraBaseUpdateFn> = OnceLock::new();
+static ORIG_TEXTURE_MANAGER_CREATE: OnceLock<TextureManagerCreateFn> = OnceLock::new();
+static ORIG_UPDATE_HEIGHT_MAP_REL: OnceLock<UpdateHeightMapRelFn> = OnceLock::new();
+static ORIG_UPDATE_HEIGHT_MAP_ABS: OnceLock<UpdateHeightMapAbsFn> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct SavedCurveEndpoints {
+    begin_ptr: usize,
+    first: f32,
+    last: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SavedCameraCurves {
+    zoom: Option<SavedCurveEndpoints>,
+    min_pitch: Option<SavedCurveEndpoints>,
+    max_pitch: Option<SavedCurveEndpoints>,
+}
+
+static CAMERA_CURVE_SAVED: parking_lot::Mutex<SavedCameraCurves> =
+    parking_lot::const_mutex(SavedCameraCurves {
+        zoom: None,
+        min_pitch: None,
+        max_pitch: None,
+    });
+
+/// Safely override or restore the first/last floats of one `eastl::vector<float>` camera curve.
+///
+/// Re-captures if the backing allocation moved (e.g. across city reloads) so a freed vector is
+/// never written.
+// SAFETY: Caller runs on the game thread inside `cGameCameraBaseModule::Update`, where `base` is
+// live and the vector header at `base + vec_offset` (`[begin, end)`) is read immediately after.
+unsafe fn sync_camera_curve(
+    base: usize,
+    vec_offset: usize,
+    saved: &mut Option<SavedCurveEndpoints>,
+    new_first: Option<f32>,
+    new_last: Option<f32>,
+) {
+    // SAFETY: `base` is the live `cGameCameraBaseModule*` inside its own `Update`.
+    let (begin, end) = unsafe {
+        let begin = *((base + vec_offset) as *const usize);
+        let end = *((base + vec_offset + 4) as *const usize);
+        (begin, end)
+    };
+    let byte_len = end.wrapping_sub(begin);
+    if begin == 0 || end <= begin || byte_len % 4 != 0 || byte_len > 4096 {
+        *saved = None;
+        return;
+    }
+    let last_ptr = (end - 4) as *mut f32;
+    let first_ptr = begin as *mut f32;
+
+    if new_first.is_some() || new_last.is_some() {
+        let orig = if let Some(prev) = *saved
+            && prev.begin_ptr == begin
+        {
+            prev
+        } else {
+            // SAFETY: Validated non-null, 4-byte-aligned `[begin, end)` range inside live vector.
+            let (orig_first, orig_last) = unsafe { (*first_ptr, *last_ptr) };
+            let next = SavedCurveEndpoints {
+                begin_ptr: begin,
+                first: orig_first,
+                last: orig_last,
+            };
+            *saved = Some(next);
+            next
+        };
+        // SAFETY: Validated live `eastl::vector<float>` endpoints; single-element curves keep
+        // `new_first` when `first_ptr == last_ptr`.
+        unsafe {
+            *first_ptr = new_first.unwrap_or(orig.first);
+            if last_ptr != first_ptr {
+                *last_ptr = new_last.unwrap_or(orig.last);
+            }
+        }
+    } else if let Some(prev) = saved.take()
+        && prev.begin_ptr == begin
+    {
+        // SAFETY: Matches the currently live vector allocation.
+        unsafe {
+            *first_ptr = prev.first;
+            if last_ptr != first_ptr {
+                *last_ptr = prev.last;
+            }
+        }
+    }
+}
+
+/// Entry observer for `cGameCameraBaseModule::Update(float dt)` (`RVA 0x0038_C220`).
+///
+/// Applies any generic camera curve endpoint overrides stored in
+/// [`super::profile::camera_limits_override`] and restores retail endpoints when cleared.
+// SAFETY: Reached only through the verified `E9` detour at `0x0078_C220` (`__thiscall`, `ret 4`).
+unsafe extern "thiscall" fn observe_camera_base_update(this: usize, dt_bits: u32) {
+    if this != 0 {
+        let limits = super::profile::camera_limits_override();
+        let mut saved = CAMERA_CURVE_SAVED.lock();
+        // Offsets verified against retail 10.3.6.0 `cGameCameraBaseModule::ConfigUpdated` (`0x78F4B0`):
+        // `+0x224` zoom distance levels (0x00FC5228), `+0x264` min pitch (0x00FC71FC),
+        // `+0x274` max pitch (0x00FC7205).
+        // SAFETY: `this` is a live `cGameCameraBaseModule*` entering `Update`.
+        unsafe {
+            sync_camera_curve(
+                this,
+                0x224,
+                &mut saved.zoom,
+                limits.min_zoom,
+                limits.max_zoom,
+            );
+            sync_camera_curve(
+                this,
+                0x264,
+                &mut saved.min_pitch,
+                limits.min_pitch,
+                limits.min_pitch,
+            );
+            sync_camera_curve(
+                this,
+                0x274,
+                &mut saved.max_pitch,
+                limits.max_pitch,
+                limits.max_pitch,
+            );
+        }
+    }
+    if let Some(orig) = ORIG_CAMERA_BASE_UPDATE.get() {
+        // SAFETY: Forwards `__thiscall` receiver and raw 4-byte `dt` argument to the verified trampoline.
+        unsafe {
+            orig(this, dt_bits);
+        }
+    }
+}
+
+/// Entry observer for `cTextureManager::CreateTexture` (`RVA 0x000F_8C20`, `ret 0x20`).
+///
+/// Publishes the active resource tag (`a1`) for the duration of the call so the D3D9
+/// `CreateTexture` observer can bind exact render targets by tag instead of guessing by size.
+// SAFETY: Reached only through the verified `E9` detour at `0x004F_8C20` (`__thiscall`, `ret 0x20`).
+#[allow(clippy::too_many_arguments)]
+unsafe extern "thiscall" fn observe_texture_manager_create(
+    this: usize,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    a4: u32,
+    a5: u32,
+    a6: u32,
+    a7: u32,
+    a8: u32,
+) {
+    let prev = super::height_probe::swap_active_texture_tag(a1);
+    if let Some(orig) = ORIG_TEXTURE_MANAGER_CREATE.get() {
+        // SAFETY: Forwards `__thiscall` receiver and all 8 raw stack arguments to the trampoline.
+        unsafe {
+            orig(this, a1, a2, a3, a4, a5, a6, a7, a8);
+        }
+    }
+    let _ = super::height_probe::swap_active_texture_tag(prev);
+}
+
+/// Entry observer for `cTerrainHeightMap::UpdateHeightMapRel` (`RVA 0x0080_8060`, `ret 0x14`).
+///
+/// Tracks the exact live `[hm+0x38]` `IDirect3DSurface9*` bound during the pass and synchronously
+/// applies any cached normalized height override right after the pass finishes, before the terrain
+/// mesh vertex shader samples it.
+// SAFETY: Reached only through the verified `E9` detour at `0x00C0_8060` (`__thiscall`, `ret 0x14`).
+#[allow(clippy::too_many_arguments)]
+unsafe extern "thiscall" fn observe_update_height_map_rel(
+    this: usize,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    a4: u32,
+    a5: u32,
+) {
+    super::height_probe::enter_height_map_rel();
+    if let Some(orig) = ORIG_UPDATE_HEIGHT_MAP_REL.get() {
+        // SAFETY: Forwards `__thiscall` receiver and all 5 raw stack arguments to the trampoline.
+        unsafe {
+            orig(this, a1, a2, a3, a4, a5);
+        }
+    }
+    super::height_probe::exit_height_map_rel();
+}
+
+/// Entry observer for `cTerrainHeightMap::UpdateHeightMapAbs` (`RVA 0x0080_7E80`, `ret 0x10`).
+// SAFETY: Reached only through the verified `E9` detour at `0x00C0_7E80` (`__thiscall`, `ret 0x10`).
+unsafe extern "thiscall" fn observe_update_height_map_abs(
+    this: usize,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    a4: u32,
+) {
+    super::height_probe::enter_height_map_rel();
+    if let Some(orig) = ORIG_UPDATE_HEIGHT_MAP_ABS.get() {
+        // SAFETY: Forwards `__thiscall` receiver and all 4 raw stack arguments to the trampoline.
+        unsafe {
+            orig(this, a1, a2, a3, a4);
+        }
+    }
+    super::height_probe::exit_height_map_rel();
+}
 
 /// Native instance-gate adopter: activate the profile provisioned for the state being initialized.
 ///
@@ -338,6 +548,78 @@ static ORIG_TERRAIN_PAGE_UPDATE: OnceLock<TerrainPageUpdateFn> = OnceLock::new()
 // SAFETY: Emitted `cdecl` detour target with no arguments; reached only through the verified `E9` detour and touches only Simoder atomics and registry.
 unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
     let registry = global_region_registry();
+    let scalars = registry.active_scalars();
+    let instance_scalars = registry.instance_scalars();
+    let environment = instance_scalars
+        .observed_environment
+        .load(Ordering::Acquire);
+    // A declared-region alias provisioned on more than one profile (the Schema-4 donor site-0
+    // group `0x6BEC5DFF` used by every installed region) cannot identify one region's profile.
+    // Its site-0 state must keep the retail layout and leave the active city's profile, scope,
+    // side, UV upload and chunk space untouched.
+    let shared_alias = registry.state_environment_is_shared_alias(environment);
+    let owner = registry.state_environment_owner(environment);
+    // A declared `2 km` custom city is dimensionally vanilla yet still a custom environment: the
+    // adopter must accept it (and decide its alias layout) so the emitted gate opens and the
+    // authored state is not read under the retail replay path. A plain registered vanilla profile
+    // stays non-custom (`state_environment_is_custom` is false).
+    let owner_is_custom = registry.state_environment_is_custom(environment);
+    // Background neighbor isolation: in mixed-size multi-city regions, SimCity initializes
+    // neighbor `cEcoGame` instances after the player has already entered `CityView`. Keep the live
+    // city's global `ActiveRegionScalars`, `city_environment`, `city_scope`, `REGION_UV`, and
+    // `CHUNK_SPACE` untouched while still populating the neighbor's per-instance
+    // `EcoGameGrid`/`EcoGameBounds` scalars so its state read succeeds.
+    if !shared_alias
+        && let Some((kept_env, kept_profile)) = registry.is_background_neighbor_init(environment)
+    {
+        let neighbor_side = if owner_is_custom
+            && let Some((profile_env, neighbor_profile)) = owner
+        {
+            let use_custom = if u64::from(environment) == profile_env {
+                true
+            } else {
+                let runtime = crate::proxy_ffi::global_simoder_runtime();
+                let active_region = crate::win32_ui_sync::last_load_dispatch_region().or_else(|| {
+                    runtime
+                        .active_region()
+                        .and_then(|id| id.trim().parse::<u32>().ok())
+                        .filter(|id| *id != 0)
+                });
+                let decision = alias_state_layout(
+                    simcity_save_root(),
+                    environment,
+                    active_region,
+                    std::time::SystemTime::now(),
+                );
+                decision.layout == AliasStateLayout::Profile
+            };
+            if use_custom {
+                instance_scalars.apply_profile(&neighbor_profile);
+                neighbor_profile.side_meters()
+            } else {
+                instance_scalars.set_retail();
+                super::profile::VANILLA_CITY_SIDE_METERS
+            }
+        } else {
+            instance_scalars.set_retail();
+            super::profile::VANILLA_CITY_SIDE_METERS
+        };
+        crate::win32_loader::emit_log(
+            simoder_core::LogLevel::Info,
+            simoder_core::LogSourceType::Loader,
+            "simoder.region",
+            &format!(
+                "city-scope neighbor-init-isolated env=0x{environment:08X} \
+                 neighbor_side={neighbor_side} kept_env=0x{kept_env:08X} kept_side={}",
+                kept_profile.side_meters(),
+            ),
+        );
+        return;
+    }
+    // Non-neighbor load transition: publish the global city environment before the process-wide
+    // terrain sites run.
+    scalars.city_environment.store(environment, Ordering::Release);
+    scalars.city_environment_known.store(true, Ordering::Release);
     // Every `cEcoGame::InitGame` is a city ↔ region terrain-context transition. Request one
     // forest top-down invalidation generation so the next render pass forces every active page's
     // EcoMap to be re-stamped and its forest render target re-baked (with a clear) from the new
@@ -352,26 +634,11 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
     let _ = super::gate_log::begin_load();
     // Pending refusal/cause belong to the load epoch that set them; a new `InitGame` starts fresh.
     super::load_diagnostics::clear_pending_load_causes();
-    let environment = registry
-        .active_scalars()
-        .city_environment
-        .load(Ordering::Acquire);
-    // A declared-region alias provisioned on more than one profile (the Schema-4 donor site-0
-    // group `0x6BEC5DFF` used by every installed region) cannot identify one region's profile.
-    // Its site-0 state must keep the retail layout and leave the active city's profile, scope,
-    // side, UV upload and chunk space untouched.
-    let shared_alias = registry.state_environment_is_shared_alias(environment);
     // Capture both sides of the scope publication for the diagnostics line: a failed load must
     // name the previous city's scope and the one this instance gate published. The mapping
     // is resolved before the adoption because an accepted region alias publishes its **owning
     // profile's** city environment, so the line must name both ids.
     let scope_previous = registry.city_scope();
-    let owner = registry.state_environment_owner(environment);
-    // A declared `2 km` custom city is dimensionally vanilla yet still a custom environment: the
-    // adopter must accept it (and decide its alias layout) so the emitted gate opens and the
-    // authored state is not read under the retail replay path. A plain registered vanilla profile
-    // stays non-custom (`state_environment_is_custom` is false).
-    let owner_is_custom = registry.state_environment_is_custom(environment);
     // Crash guard: an unregistered state environment is only
     // safe to fall back to retail when the saved state is retail-sized (`128 x 128` maps). The
     // state header cannot expose the map side at `InitGame`; read the matching saved city states
@@ -433,6 +700,17 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
             decision.observed_side,
             decision.source,
         );
+        match site_layout {
+            super::profile::SharedAliasSiteLayout::ActiveProfile
+            | super::profile::SharedAliasSiteLayout::ProvisionedProfile => {
+                if let Some(active_profile) = registry.active_profile() {
+                    instance_scalars.apply_profile(&active_profile);
+                } else {
+                    instance_scalars.set_retail();
+                }
+            }
+            super::profile::SharedAliasSiteLayout::Retail => instance_scalars.set_retail(),
+        }
         let side_text = decision
             .observed_side
             .map_or_else(|| "unknown".to_string(), |side| side.to_string());
@@ -547,6 +825,11 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
         );
     }
     let profile = registry.adopt_state_environment_with_layout(environment, layout);
+    if accepted && let Some((_, ref owner_profile)) = owner {
+        instance_scalars.apply_profile(owner_profile);
+    } else {
+        instance_scalars.set_retail();
+    }
     // The adopter runs before the emitted gate compares and has just published/adopted the state
     // environment, so the registry words are exactly the ones the gate tests: re-running the
     // decision here names the branch a successful load takes, once per load.
@@ -593,6 +876,9 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
         // the profile environment.
         if accepted {
             let is_custom = registry.is_city_scope_custom();
+            crate::device_proxy::native::set_copy_control_point_filter_active(
+                is_custom && side > super::profile::VANILLA_CITY_SIDE_METERS,
+            );
             crate::region_engine::region_uv::defer_city_scope(is_custom, side);
             crate::chunk_renderer::runtime::switch_world_space(
                 crate::chunk_renderer::ChunkWorldSpace::City {
@@ -606,6 +892,9 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
         return;
     }
     let is_custom = registry.is_city_scope_custom();
+    crate::device_proxy::native::set_copy_control_point_filter_active(
+        is_custom && side > super::profile::VANILLA_CITY_SIDE_METERS,
+    );
     // Defer constant-bank upload to the D3D9 render thread (`AUD-D3D9-M4`): never invoke
     // `IDirect3DDevice9::SetVertexShaderConstantF` synchronously from `cEcoGame::InitGame`.
     crate::region_engine::region_uv::defer_city_scope(is_custom, side);

@@ -49,44 +49,107 @@ pub const MAX_STATE_MAP_COUNT: u32 = 1024;
 const MAX_STATE_EXTENSION_RECORDS: u32 = 4096;
 
 /// Largest unit count accepted while walking a state's unit table.
-const MAX_STATE_UNITS: u32 = 1_000_000;
+pub(super) const MAX_STATE_UNITS: u32 = 1_000_000;
 
 /// Largest unit slot count accepted while walking a state's unit table.
-const MAX_STATE_UNIT_SLOTS: u32 = 1_000_000;
+pub(super) const MAX_STATE_UNIT_SLOTS: u32 = 1_000_000;
 
 /// Largest per-unit connected/slot bin count accepted while walking a unit record.
-const MAX_UNIT_BINS: u32 = 16_383;
+pub(super) const MAX_UNIT_BINS: u32 = 16_383;
 
 /// Serialized unit-table version the walker understands.
-const UNIT_TABLE_VERSION: u32 = 13;
+pub(super) const UNIT_TABLE_VERSION: u32 = 13;
 
 /// Serialized path-set version the walker understands.
 const PATH_SET_VERSION: u32 = 6;
 
 /// One serialized EcoMap record located by [`walk_state_maps`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StateMapRecord {
+pub(super) struct StateMapRecord {
     /// Map property id.
-    id: u32,
+    pub(super) id: u32,
     /// Serialized square side.
-    side: u32,
+    pub(super) side: u32,
     /// Byte offset of the first big-endian cell value.
-    cells: usize,
+    pub(super) cells: usize,
     /// Serialized checksum.
-    sum: i64,
+    pub(super) sum: i64,
+}
+
+/// Summary of one serialized unit record located by [`walk_state_maps`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateUnitSummary {
+    /// Serialized slot index inside the unit table.
+    pub slot: u32,
+    /// Unit property id (for example `0x4109A3CD`).
+    pub id: u32,
+    /// Unique unit identifier within the state.
+    pub uid: u32,
+    /// Byte offset of the start of this record in the decompressed state.
+    pub start: usize,
+    /// Byte offset just past the end of this record in the decompressed state.
+    pub end: usize,
+}
+
+/// Serialized unit-table and path-set metadata returned by [`walk_state_tail`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TailWalk {
+    /// Byte offset just past the last unit record (start of EcoPathSet).
+    unit_table_end: usize,
+    /// Serialized unit count word.
+    unit_count: u32,
+    /// Serialized `max_slots` word.
+    unit_max_slots: u32,
+    /// Per-record summaries in serialized order.
+    units: Vec<StateUnitSummary>,
+    /// Aggregated transport counts.
+    transport: StateTransport,
+}
+
+/// Serialized transport content of a decompressed EcoGame state.
+///
+/// Both counts come from the state's unit table and EcoPathSet, which follow the EcoMap records;
+/// a state the engine rewrote at a larger city profile can carry valid maps with **no** units and
+/// **no** paths, while the generated regional state it replaced still carries the region's
+/// transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateTransport {
+    /// Unit records serialized in the state's unit table.
+    pub units: u32,
+    /// Live paths serialized in the state's EcoPathSet (free slots excluded).
+    pub paths: u32,
+}
+
+impl StateTransport {
+    /// Whether the state carries any unit or path at all.
+    pub const fn is_empty(self) -> bool {
+        self.units == 0 && self.paths == 0
+    }
 }
 
 /// A fully validated EcoGame state framing: where its map records live and what they contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StateWalk {
+pub(super) struct StateWalk {
+    /// Byte offset of the `next_uid` word in the header (right after ticks).
+    pub(super) next_uid_offset: usize,
     /// Serialized map-table version (`3` or `4`), which decides the checksum width.
-    map_version: u32,
+    pub(super) map_version: u32,
     /// Byte offset of the first map record (after the map count and version words).
     maps_start: usize,
-    /// Byte offset just past the last map record (the first tail byte).
-    maps_end: usize,
+    /// Byte offset just past the last map record (the first tail byte / unit table start).
+    pub(super) maps_end: usize,
     /// Every map record, in serialized order.
-    maps: Vec<StateMapRecord>,
+    pub(super) maps: Vec<StateMapRecord>,
+    /// Byte offset just past the last unit record (start of EcoPathSet).
+    pub(super) unit_table_end: usize,
+    /// Serialized unit count word.
+    pub(super) unit_count: u32,
+    /// Serialized `max_slots` word.
+    pub(super) unit_max_slots: u32,
+    /// Per-unit byte ranges and identities in serialized order.
+    pub(super) units: Vec<StateUnitSummary>,
+    /// Unit and path counts walked from the validated tail.
+    transport: StateTransport,
 }
 
 /// Resize every serialized EcoMap of a decompressed EcoGame state to `target_side`.
@@ -214,8 +277,41 @@ pub fn state_map_sides(state: &[u8]) -> Result<Vec<u32>, CityStateError> {
         .collect())
 }
 
+/// Read the unit and live path counts of a decompressed EcoGame state.
+///
+/// The walk validates the whole state frame (header, map checksums, unit table and EcoPathSet), so
+/// a state that is truncated, foreign or internally inconsistent is refused rather than reported
+/// as empty transport. This is the probe the loader uses to tell a **stale, transport-less** saved
+/// regional site-0 state (the engine rewrote it at a larger city profile with no units and no
+/// paths) apart from a legitimate profile-side state that still carries the region's network.
+///
+/// # Errors
+///
+/// Returns [`CityStateError`] for the same framing, checksum, table and bound failures as
+/// [`state_map_sides`], and [`CityStateError::StateTooLarge`] when the buffer exceeds
+/// [`MAX_RESIZED_STATE_BYTES`].
+///
+/// # Examples
+///
+/// A state with no units and an empty EcoPathSet reports
+/// `StateTransport { units: 0, paths: 0 }`:
+///
+/// ```ignore
+/// let transport = state_transport(&raw)?;
+/// assert!(transport.is_empty());
+/// ```
+pub fn state_transport(state: &[u8]) -> Result<StateTransport, CityStateError> {
+    if state.len() > MAX_RESIZED_STATE_BYTES {
+        return Err(CityStateError::StateTooLarge {
+            bytes: state.len(),
+            limit: MAX_RESIZED_STATE_BYTES,
+        });
+    }
+    Ok(walk_state_maps(state)?.transport)
+}
+
 /// Number of serialized checksum bytes for a map-table version.
-const fn sum_width(map_version: u32) -> usize {
+pub(super) const fn sum_width(map_version: u32) -> usize {
     if map_version == 4 { 8 } else { 4 }
 }
 
@@ -228,7 +324,7 @@ const fn too_large() -> CityStateError {
 }
 
 /// Serialize one map checksum, refusing a value the record width cannot represent.
-fn write_sum(
+pub(super) fn write_sum(
     out: &mut Vec<u8>,
     map_version: u32,
     map: u32,
@@ -264,10 +360,15 @@ const MAX_SQUARE_SIDE: u32 = 2048;
 /// point-data length, dead point/path references or finite scale values). A state that passes here
 /// but fails those checks is still refused later by the reference reader or engine; this walker
 /// never guesses bytes and copies the tail verbatim.
-fn walk_state_maps(state: &[u8]) -> Result<StateWalk, CityStateError> {
+pub(super) fn walk_state_maps(state: &[u8]) -> Result<StateWalk, CityStateError> {
     let (_, environment_offset) = anchored_environment(state)?;
     let version = read_be_u32(state, 0).ok_or(CityStateError::TruncatedState { offset: 0 })?;
-    // Ticks and next-UID follow the environment anchor's skill table.
+    // Ticks (+16) and next-UID (+20) follow the environment anchor's skill table.
+    let next_uid_offset = environment_offset
+        .checked_add(20)
+        .ok_or(CityStateError::TruncatedState {
+            offset: environment_offset,
+        })?;
     let mut cursor = environment_offset
         .checked_add(16)
         .and_then(|cursor| cursor.checked_add(8))
@@ -337,12 +438,18 @@ fn walk_state_maps(state: &[u8]) -> Result<StateWalk, CityStateError> {
         cursor = sum_end;
     }
     let maps_end = cursor;
-    walk_state_tail(state, cursor)?;
+    let tail = walk_state_tail(state, cursor)?;
     Ok(StateWalk {
+        next_uid_offset,
         map_version,
         maps_start,
         maps_end,
         maps,
+        unit_table_end: tail.unit_table_end,
+        unit_count: tail.unit_count,
+        unit_max_slots: tail.unit_max_slots,
+        units: tail.units,
+        transport: tail.transport,
     })
 }
 
@@ -359,14 +466,14 @@ fn map_side(count: u32) -> Result<u32, CityStateError> {
 }
 
 /// Read one big-endian word at `offset`, or `None` when the buffer ends first.
-fn read_word(state: &[u8], offset: usize) -> Option<u32> {
+pub(super) fn read_word(state: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let word = state.get(offset..end)?;
     Some(u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
 }
 
 /// Read one big-endian halfword at `offset`, or `None` when the buffer ends first.
-fn read_halfword(state: &[u8], offset: usize) -> Option<u16> {
+pub(super) fn read_halfword(state: &[u8], offset: usize) -> Option<u16> {
     let end = offset.checked_add(2)?;
     let word = state.get(offset..end)?;
     Some(u16::from_be_bytes([word[0], word[1]]))
@@ -386,13 +493,14 @@ fn read_sum(bytes: &[u8], map_version: u32) -> i64 {
 }
 
 /// Walk the unit table and path set that follow the map records, so a truncated or foreign tail is
-/// refused instead of being copied behind a resized map table.
+/// refused instead of being copied behind a resized map table, and report the state's unit and live
+/// path counts.
 ///
 /// The unit transform payload follows the flags halfword: bit `0` carries one scale float, bit `1`
 /// nine rotation floats, bit `2` three position floats, and bit `3` (`0x0008`, present in every
 /// observed donor/region record) carries no payload. The observed saved states use `0x0008` (0
 /// floats), `0x000c` (3 floats) and `0x000e` (12 floats); the payload has no unconditional prefix.
-fn walk_state_tail(state: &[u8], mut cursor: usize) -> Result<(), CityStateError> {
+fn walk_state_tail(state: &[u8], mut cursor: usize) -> Result<TailWalk, CityStateError> {
     let units =
         read_word(state, cursor).ok_or(CityStateError::TruncatedState { offset: cursor })?;
     let max_slots =
@@ -409,10 +517,15 @@ fn walk_state_tail(state: &[u8], mut cursor: usize) -> Result<(), CityStateError
     }
     cursor += 12;
     let mut used = std::collections::HashSet::with_capacity(usize::try_from(units).unwrap_or(0));
+    let mut unit_summaries = Vec::with_capacity(usize::try_from(units).unwrap_or(0));
     for _ in 0..units {
         let record = cursor;
         let slot =
             read_word(state, record).ok_or(CityStateError::TruncatedState { offset: record })?;
+        let id =
+            read_word(state, record + 4).ok_or(CityStateError::TruncatedState { offset: record })?;
+        let uid =
+            read_word(state, record + 8).ok_or(CityStateError::TruncatedState { offset: record })?;
         if slot >= max_slots || !used.insert(slot) {
             return Err(CityStateError::InvalidStateTable { offset: record });
         }
@@ -459,7 +572,15 @@ fn walk_state_tail(state: &[u8], mut cursor: usize) -> Result<(), CityStateError
             .checked_add(4)
             .and_then(|cursor| cursor.checked_add(usize::try_from(connected).ok()? * 4))
             .ok_or(CityStateError::TruncatedState { offset: cursor })?;
+        unit_summaries.push(StateUnitSummary {
+            slot,
+            id,
+            uid,
+            start: record,
+            end: cursor,
+        });
     }
+    let unit_table_end = cursor;
     let path_version =
         read_word(state, cursor).ok_or(CityStateError::TruncatedState { offset: cursor })?;
     if path_version != PATH_SET_VERSION {
@@ -499,11 +620,19 @@ fn walk_state_tail(state: &[u8], mut cursor: usize) -> Result<(), CityStateError
     if end > state.len() {
         return Err(CityStateError::TruncatedState { offset: cursor });
     }
-    Ok(())
+    let paths = u32::try_from(live_paths)
+        .map_err(|_| CityStateError::InvalidStateTable { offset: cursor })?;
+    Ok(TailWalk {
+        unit_table_end,
+        unit_count: units,
+        unit_max_slots: max_slots,
+        units: unit_summaries,
+        transport: StateTransport { units, paths },
+    })
 }
 
 /// A serialized `int` flag contributes one word when set.
-const fn signed_words(flag: bool) -> usize {
+pub(super) const fn signed_words(flag: bool) -> usize {
     if flag { 1 } else { 0 }
 }
 
@@ -736,6 +865,34 @@ mod tests {
         state_with_transform_units(&[unit(0, [10.0, 20.0, 30.0]), unit(1, [40.0, 50.0, 60.0])])
     }
 
+    /// Append a path set carrying one live path (two points, one segment) and no groups.
+    fn one_path_set(bytes: &mut Vec<u8>) {
+        push_word(bytes, PATH_SET_VERSION);
+        for _ in 0..2 {
+            push_word(bytes, 2); // declared slots
+            push_word(bytes, 0); // free slots
+            for _ in 0..6 {
+                push_word(bytes, 0); // two vec3 points or tangents
+            }
+        }
+        push_word(bytes, 1); // one segment
+        push_word(bytes, 0);
+        for _ in 0..7 {
+            push_word(bytes, 0);
+        }
+        push_word(bytes, 2); // point metadata count == point count
+        for _ in 0..8 {
+            push_word(bytes, 0);
+        }
+        push_word(bytes, 1); // one live path
+        push_word(bytes, 0);
+        for _ in 0..6 {
+            push_word(bytes, 0);
+        }
+        push_word(bytes, 0); // no groups
+        push_word(bytes, 0);
+    }
+
     /// Expected nearest-neighbour value of one destination cell.
     fn expected_value(source_side: u32, target_side: u32, map_index: u32, x: u32, y: u32) -> i32 {
         let ratio = u32::max(source_side, target_side) / u32::min(source_side, target_side);
@@ -774,6 +931,51 @@ mod tests {
                 assert_eq!(independent.units[1].position, [40.0, 50.0, 60.0]);
             }
         }
+    }
+
+    #[test]
+    fn state_transport_reports_units_and_live_paths_and_detects_a_transport_less_tail() {
+        let empty = state(20, 0, 0xD6DF_3270, 4, &[128]);
+        assert_eq!(
+            state_transport(&empty),
+            Ok(StateTransport { units: 0, paths: 0 })
+        );
+        assert!(state_transport(&empty).expect("empty transport").is_empty());
+
+        let units_only = state_with_unit(0x000e);
+        assert_eq!(
+            state_transport(&units_only),
+            Ok(StateTransport { units: 2, paths: 0 })
+        );
+        assert!(
+            !state_transport(&units_only)
+                .expect("unit transport")
+                .is_empty()
+        );
+
+        let mut with_path = state_maps(20, 0, 0xD6DF_3270, 4, &[128]);
+        push_word(&mut with_path, 0); // unit count
+        push_word(&mut with_path, 0); // max slots
+        push_word(&mut with_path, UNIT_TABLE_VERSION);
+        one_path_set(&mut with_path);
+        assert_eq!(
+            state_transport(&with_path),
+            Ok(StateTransport { units: 0, paths: 1 })
+        );
+
+        // The same map table at a larger side with no units and no paths is a readable state: the
+        // shape the engine writes when it rewrites a 128-side regional site-0 state at a city profile.
+        let stale = state(20, 0, 0xD6DF_3270, 4, &[512]);
+        assert_eq!(state_map_sides(&stale), Ok(vec![512]));
+        assert_eq!(
+            state_transport(&stale),
+            Ok(StateTransport { units: 0, paths: 0 })
+        );
+        assert!(state_transport(&stale).expect("stale transport").is_empty());
+
+        // A truncated tail is refused rather than reported as empty transport.
+        let truncated = &with_path[..with_path.len() - 12];
+        assert!(state_transport(truncated).is_err());
     }
 
     #[test]

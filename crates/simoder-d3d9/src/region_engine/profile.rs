@@ -7,12 +7,18 @@
 //! or terrain generators inside `simoder-d3d9`.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
 use super::activation::CityScopeSource;
+use super::reload_state::{
+    DeclaredCityIdentity, DeclaredRegionProfile, LiveActiveCityProfile, PendingRegionReload,
+    RegionDeclarationKind, RegionDraftAction, RegionReloadStatus, StructuralChangeField,
+    diff_active_city_structural_changes,
+};
 use super::save_environments::{AliasStateSource, RETAIL_CITY_STATE_MAP_SIDE};
 use crate::hooks::domains::region::RegionSeam;
 
@@ -129,6 +135,68 @@ pub fn original_height_sample_index(world: f32, half_extent_meters: f32, f0_side
 static CONTROL_MAP_METERS_PER_PIXEL: AtomicU32 =
     AtomicU32::new(simoder_formats::DEFAULT_CONTROL_MAP_METERS_PER_PIXEL);
 
+/// Process-wide layer-variant override published from `renderer.preset` (`Low` -> `Minimal`).
+///
+/// Encoding: `0` = none (use side-based default), `1` = `Minimal`, `2` = `Balanced`, `3` = `Quality`.
+static LAYER_VARIANT_OVERRIDE: AtomicU32 = AtomicU32::new(0);
+static CAMERA_CONSTRAIN_OVERRIDE_BITS: AtomicU32 = AtomicU32::new(0);
+
+/// Generic optional overrides for the active city camera constraints.
+///
+/// Every field is `None` by default so retail values remain untouched unless a mod supplies an
+/// explicit override through the generic camera host primitive.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct CameraLimitsOverride {
+    /// PlayArea target constraint scale (retail `0.996`).
+    pub constrain_scale: Option<f32>,
+    /// Minimum zoom distance in meters (first entry of `+0x224`).
+    pub min_zoom: Option<f32>,
+    /// Maximum zoom distance in meters (last entry of `+0x224`).
+    pub max_zoom: Option<f32>,
+    /// Minimum pitch angle in degrees (`+0x264`).
+    pub min_pitch: Option<f32>,
+    /// Maximum pitch angle in degrees (`+0x274`).
+    pub max_pitch: Option<f32>,
+}
+
+static CAMERA_LIMITS_OVERRIDE: parking_lot::Mutex<CameraLimitsOverride> =
+    parking_lot::const_mutex(CameraLimitsOverride {
+        constrain_scale: None,
+        min_zoom: None,
+        max_zoom: None,
+        min_pitch: None,
+        max_pitch: None,
+    });
+
+/// Return the currently configured generic camera limits override.
+pub(crate) fn camera_limits_override() -> CameraLimitsOverride {
+    *CAMERA_LIMITS_OVERRIDE.lock()
+}
+
+/// Publish an optional process-wide [`LayerVariant`] override for default-variant city profiles.
+///
+/// Explicit per-profile declarations (`LayerVariantSource::Config`) keep precedence.
+pub fn set_layer_variant_override(variant: Option<LayerVariant>) {
+    let encoded = match variant {
+        None => 0,
+        Some(LayerVariant::Minimal) => 1,
+        Some(LayerVariant::Balanced) => 2,
+        Some(LayerVariant::Quality) => 3,
+        Some(_) => 0,
+    };
+    LAYER_VARIANT_OVERRIDE.store(encoded, Ordering::Release);
+}
+
+/// Active process-wide [`LayerVariant`] override, if set by the renderer preset.
+pub fn layer_variant_override() -> Option<LayerVariant> {
+    match LAYER_VARIANT_OVERRIDE.load(Ordering::Acquire) {
+        1 => Some(LayerVariant::Minimal),
+        2 => Some(LayerVariant::Balanced),
+        3 => Some(LayerVariant::Quality),
+        _ => None,
+    }
+}
+
 /// Publish the renderer's terrain control-map density (`renderer.controlMapMetersPerPixel`).
 ///
 /// Only the renderer config arms this value; the control-map render-target side published by the
@@ -150,6 +218,82 @@ pub fn control_map_meters_per_pixel() -> u32 {
 /// `4`/`8 m/px` halve/quarter both, `1 m/px` doubles both.
 pub fn control_map_side(side_meters: u32) -> u32 {
     (side_meters / control_map_meters_per_pixel()).clamp(1, simoder_formats::MAX_CONTROL_MAP_SIDE)
+}
+
+/// Per-instance `cEcoGame::InitGame` scalars read exclusively by the `EcoGameGrid` and
+/// `EcoGameBounds` stubs.
+///
+/// Keeping these separate from [`ActiveRegionScalars`] prevents a background neighbor city's
+/// `InitGame` (for example a `4 km` neighbor initializing after the player entered an `8 km` city)
+/// from overwriting the live city's global renderer scalars while still giving the neighbor its
+/// own `eco_side_pair` and `play_area_bounds`.
+#[repr(C)]
+pub struct InstanceInitScalars {
+    /// Raw EGB environment read from `[cEcoGame+0x3D4]` by the emitted instance gate.
+    pub observed_environment: AtomicU32,
+    /// Whether the initializing `cEcoGame` should take the custom `EcoGameGrid`/`EcoGameBounds`
+    /// branch (`true`) or replay retail (`false`).
+    pub accepted: AtomicBool,
+    /// Per-instance `[eco_side, eco_side]` pair read exclusively by `EcoGameGrid`.
+    pub eco_side_pair: [AtomicU32; 2],
+    /// Per-instance `PlayArea` bounding box read exclusively by `EcoGameBounds`.
+    pub play_area_bounds: [AtomicU32; 6],
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<InstanceInitScalars>() == 40);
+    assert!(std::mem::offset_of!(InstanceInitScalars, observed_environment) == 0);
+    assert!(std::mem::offset_of!(InstanceInitScalars, accepted) == 4);
+    assert!(std::mem::offset_of!(InstanceInitScalars, eco_side_pair) == 8);
+    assert!(std::mem::offset_of!(InstanceInitScalars, play_area_bounds) == 16);
+};
+
+impl InstanceInitScalars {
+    const fn vanilla() -> Self {
+        Self {
+            observed_environment: AtomicU32::new(0),
+            accepted: AtomicBool::new(false),
+            eco_side_pair: [AtomicU32::new(128), AtomicU32::new(128)],
+            play_area_bounds: [
+                AtomicU32::new((-PLAY_AREA_HALF_EXTENT).to_bits()),
+                AtomicU32::new((-PLAY_AREA_HALF_EXTENT).to_bits()),
+                AtomicU32::new((-PLAY_AREA_HALF_EXTENT).to_bits()),
+                AtomicU32::new(PLAY_AREA_HALF_EXTENT.to_bits()),
+                AtomicU32::new(PLAY_AREA_HALF_EXTENT.to_bits()),
+                AtomicU32::new(PLAY_AREA_HALF_EXTENT.to_bits()),
+            ],
+        }
+    }
+
+    /// Publish `profile`'s `EcoGameGrid`/`EcoGameBounds` values and open the instance gate.
+    pub fn apply_profile(&self, profile: &CityDimensionProfile) {
+        let eco = profile.eco_side();
+        self.eco_side_pair[0].store(eco, Ordering::Release);
+        self.eco_side_pair[1].store(eco, Ordering::Release);
+        let bounds = play_area_bounds(profile);
+        for (slot, value) in self.play_area_bounds.iter().zip(bounds) {
+            slot.store(value.to_bits(), Ordering::Release);
+        }
+        self.accepted.store(true, Ordering::Release);
+    }
+
+    /// Close the instance gate and reset the per-instance values to retail `2048 m`.
+    pub fn set_retail(&self) {
+        self.accepted.store(false, Ordering::Release);
+        self.eco_side_pair[0].store(128, Ordering::Release);
+        self.eco_side_pair[1].store(128, Ordering::Release);
+        let bounds = [
+            -PLAY_AREA_HALF_EXTENT,
+            -PLAY_AREA_HALF_EXTENT,
+            -PLAY_AREA_HALF_EXTENT,
+            PLAY_AREA_HALF_EXTENT,
+            PLAY_AREA_HALF_EXTENT,
+            PLAY_AREA_HALF_EXTENT,
+        ];
+        for (slot, value) in self.play_area_bounds.iter().zip(bounds) {
+            slot.store(value.to_bits(), Ordering::Release);
+        }
+    }
 }
 
 /// Lock-free runtime scalars read directly by x86 mid-function detours (`10.3.6.0`).
@@ -345,6 +489,49 @@ impl ActiveRegionScalars {
         }
     }
 
+    /// Set generic optional camera limit overrides (`None` fields restore retail defaults).
+    /// Preserved across [`Self::apply`].
+    pub(crate) fn set_camera_limits_override(&self, mut limits: CameraLimitsOverride) {
+        limits.constrain_scale = limits
+            .constrain_scale
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.1, 64.0));
+        limits.min_zoom = limits.min_zoom.filter(|v| v.is_finite() && *v > 0.0);
+        limits.max_zoom = limits.max_zoom.filter(|v| v.is_finite() && *v > 0.0);
+        if let (Some(min_z), Some(max_z)) = (limits.min_zoom, limits.max_zoom)
+            && min_z >= max_z
+        {
+            limits.min_zoom = None;
+            limits.max_zoom = None;
+        }
+        limits.min_pitch = limits
+            .min_pitch
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 90.0));
+        limits.max_pitch = limits
+            .max_pitch
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 90.0));
+        if let (Some(min_p), Some(max_p)) = (limits.min_pitch, limits.max_pitch)
+            && min_p > max_p
+        {
+            limits.min_pitch = None;
+            limits.max_pitch = None;
+        }
+
+        let constrain_bits = limits.constrain_scale.map(f32::to_bits).unwrap_or(0);
+        CAMERA_CONSTRAIN_OVERRIDE_BITS.store(constrain_bits, Ordering::Release);
+        *CAMERA_LIMITS_OVERRIDE.lock() = limits;
+        self.camera_constrain_scale_bits.store(
+            if constrain_bits != 0 {
+                constrain_bits
+            } else {
+                CAMERA_CONSTRAIN_SCALE.to_bits()
+            },
+            Ordering::Release,
+        );
+    }
+
     fn apply(&self, profile: &CityDimensionProfile) {
         let flat = profile.flattening_slot_730();
         let side = profile.side_meters() as f32;
@@ -372,8 +559,14 @@ impl ActiveRegionScalars {
         self.f0_shift.store(profile.f0_shift(), Ordering::Release);
         self.eco_side_pair[0].store(profile.eco_side(), Ordering::Release);
         self.eco_side_pair[1].store(profile.eco_side(), Ordering::Release);
+        let override_bits = CAMERA_CONSTRAIN_OVERRIDE_BITS.load(Ordering::Acquire);
+        let active_camera_bits = if override_bits != 0 {
+            override_bits
+        } else {
+            CAMERA_CONSTRAIN_SCALE.to_bits()
+        };
         self.camera_constrain_scale_bits
-            .store(CAMERA_CONSTRAIN_SCALE.to_bits(), Ordering::Release);
+            .store(active_camera_bits, Ordering::Release);
         for (slot, val) in self.flattening_slot_730_bits.iter().zip(flat) {
             slot.store(val.to_bits(), Ordering::Release);
         }
@@ -512,6 +705,40 @@ fn log_control_mip_scale(reference_meters: u32, factor: u32) {
     let _ = (path, factor, reference_meters, mip1, stamp_meters);
 }
 
+/// Emit one bounded `Info` line per promoted `pending_next_load` region reload on the shipped
+/// loader target.
+fn log_promoted_region_reloads(promoted_owners: &[String]) {
+    #[cfg(all(windows, not(test)))]
+    for owner in promoted_owners {
+        crate::win32_loader::emit_log(
+            simoder_core::LogLevel::Info,
+            simoder_core::LogSourceType::Mod,
+            owner,
+            &format!(
+                "Applied staged pending_next_load region declaration for mod '{owner}' on city transition"
+            ),
+        );
+    }
+    #[cfg(not(all(windows, not(test))))]
+    let _ = promoted_owners;
+}
+
+/// Emit one bounded `Warning` line when a staged `pending_next_load` reload could not be promoted
+/// due to a cross-owner collision on the shipped loader target.
+fn log_pending_reload_promotion_failed(owner: &str, error: &str) {
+    #[cfg(all(windows, not(test)))]
+    crate::win32_loader::emit_log(
+        simoder_core::LogLevel::Warning,
+        simoder_core::LogSourceType::Mod,
+        owner,
+        &format!(
+            "Failed promoting staged pending_next_load region declaration for mod '{owner}': {error}"
+        ),
+    );
+    #[cfg(not(all(windows, not(test))))]
+    let _ = (owner, error);
+}
+
 /// Process-owned scalar word addresses for the six `cRegionDecals` extent redirects.
 ///
 /// Each entry is `(seam, target_va)`: the loader writes `target_va` into the seam's
@@ -551,6 +778,9 @@ struct RegisteredProfile {
     /// Whether a region declaration provisioned this environment as a declared custom city whose
     /// dimensions happen to equal the retail `2048 m` profile (the Schema 4 `2 km` city class).
     declared_custom: bool,
+    /// Declaration identity and authored raster metadata recorded when registered from a region
+    /// declaration, used by hybrid live hot-reload structural diffing.
+    identity: Option<DeclaredCityIdentity>,
 }
 
 impl RegisteredProfile {
@@ -592,6 +822,13 @@ pub enum DeclaredCustomProfile {
 struct RegistryState {
     profiles: BTreeMap<u64, RegisteredProfile>,
     active_env: Option<u64>,
+    /// Region-mod reloads deferred to the next city load / return to menu, keyed by `mod_id`.
+    pending_reloads: BTreeMap<String, PendingRegionReload>,
+    /// Typed status of the most recent region-mod hot-reload per `mod_id`.
+    reload_statuses: BTreeMap<String, RegionReloadStatus>,
+    /// Loader runtime-state directory recorded by the last region-declaration pass, used to read
+    /// `allocation-state.toon` during Schema 4 live hot-reloads.
+    runtime_state_dir: Option<PathBuf>,
 }
 
 /// Resolution of one EGB environment against the registry's city profiles and region aliases.
@@ -721,15 +958,28 @@ impl SharedAliasSiteLayout {
     }
 }
 
-/// Opaque reversible snapshot of one owner's profiles plus the registry selection.
+/// One reversible profile entry captured in [`OwnerProfileSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotProfileEntry {
+    environment_id: u64,
+    profile: CityDimensionProfile,
+    region_environment: Option<u64>,
+    declared_custom: bool,
+    identity: Option<DeclaredCityIdentity>,
+}
+
+/// Opaque reversible snapshot of one owner's profiles, reload staging state, and registry selection.
 ///
 /// Produced by [`RegionEnvironmentRegistry::snapshot_owner`] and consumed by the reload
-/// transaction, so a rejected publication restores both the profile set and the selected
-/// `environment_id`.
+/// transaction, so a rejected publication restores the profile set (including `declared_custom`
+/// and declaration identity), any staged `pending_next_load` entry, the reload status, and the
+/// selected `environment_id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerProfileSnapshot {
-    profiles: Vec<(u64, CityDimensionProfile, Option<u64>)>,
+    profiles: Vec<SnapshotProfileEntry>,
     active_env: Option<u64>,
+    pending_reload: Option<PendingRegionReload>,
+    reload_status: Option<RegionReloadStatus>,
 }
 
 /// Thread-safe, owner-scoped registry of per-`environment_id` custom city dimension profiles.
@@ -742,6 +992,8 @@ pub struct OwnerProfileSnapshot {
 pub struct RegionEnvironmentRegistry {
     custom_active: AtomicBool,
     scalars: ActiveRegionScalars,
+    instance_scalars: InstanceInitScalars,
+    city_view_active: AtomicBool,
     state: Mutex<RegistryState>,
     /// Largest custom city side declared by the enabled Schema 4 manifests, pre-published before
     /// the declaration pass validates and synthesizes packages.
@@ -822,9 +1074,14 @@ impl RegionEnvironmentRegistry {
         Self {
             custom_active: AtomicBool::new(false),
             scalars: ActiveRegionScalars::vanilla(),
+            instance_scalars: InstanceInitScalars::vanilla(),
+            city_view_active: AtomicBool::new(false),
             state: Mutex::new(RegistryState {
                 profiles: BTreeMap::new(),
                 active_env: None,
+                pending_reloads: BTreeMap::new(),
+                reload_statuses: BTreeMap::new(),
+                runtime_state_dir: None,
             }),
             declared_boot_reference_meters: AtomicU32::new(0),
             declared_expected_control_map_rt_side: AtomicU32::new(0),
@@ -839,6 +1096,81 @@ impl RegionEnvironmentRegistry {
     #[inline]
     pub fn active_scalars(&self) -> &ActiveRegionScalars {
         &self.scalars
+    }
+
+    /// Borrow the per-instance [`InstanceInitScalars`] block read by `cEcoGame::InitGame` stubs.
+    #[inline]
+    pub fn instance_scalars(&self) -> &InstanceInitScalars {
+        &self.instance_scalars
+    }
+
+    /// Record whether the UI is currently showing a live loaded city (`ingame.hud`).
+    #[inline]
+    pub fn set_city_view_active(&self, active: bool) {
+        self.city_view_active.store(active, Ordering::Release);
+    }
+
+    /// Whether the UI is currently showing a live loaded city (`ingame.hud`).
+    #[inline]
+    pub fn is_city_view_active(&self) -> bool {
+        self.city_view_active.load(Ordering::Acquire)
+    }
+
+    /// Return the active custom city `(environment_id, profile)` when `environment` belongs to a
+    /// different city initializing in the background while the player is already in `CityView`.
+    ///
+    /// Returns `None` when no custom city is active, when `CityView` is inactive (loading,
+    /// region view, main menu), or when `environment` matches the active city or its own region
+    /// alias.
+    pub fn is_background_neighbor_init(
+        &self,
+        environment: u32,
+    ) -> Option<(u64, CityDimensionProfile)> {
+        if environment == 0 || !self.is_city_view_active() {
+            return None;
+        }
+        let state = self.state.lock();
+        let active_env = state.active_env?;
+        let active_entry = state.profiles.get(&active_env)?;
+        if !active_entry.is_custom() {
+            return None;
+        }
+        let env = u64::from(environment);
+        if env == active_env || active_entry.region_environment == Some(env) {
+            return None;
+        }
+        Some((active_env, active_entry.profile))
+    }
+
+    /// Derive the runtime `f0_side` for `regionStampHeightFromControlPS` (`R7_STAMP_BODY`).
+    ///
+    /// Pure vanilla sessions (`reference <= 2048`) return `None` so retail shaders stay untouched.
+    /// Custom sessions return `(reference / 8).clamp(256, 2048)`, matching
+    /// [`CityDimensionProfile::f0_side`] (`512` at 4 km, `1024` at 8 km, `2048` at 16 km).
+    pub fn runtime_stamp_f0_side(&self) -> Option<u32> {
+        let scoped = self
+            .active_city_scope_profile()
+            .filter(|profile| !profile.is_vanilla())
+            .map(|profile| profile.side_meters())
+            .unwrap_or(0);
+        let state = self.state.lock();
+        let active = state
+            .active_env
+            .and_then(|id| state.profiles.get(&id))
+            .filter(|entry| entry.is_custom())
+            .map(|entry| entry.profile.side_meters())
+            .unwrap_or(0);
+        let largest_declared = state
+            .profiles
+            .values()
+            .filter(|entry| entry.is_custom())
+            .map(|entry| entry.profile.side_meters())
+            .max()
+            .unwrap_or(0);
+        drop(state);
+        let boot_declared = self.declared_boot_reference_meters.load(Ordering::Acquire);
+        let reference = scoped.max(active).max(largest_declared).max(boot_declared);
+        (reference > VANILLA_CITY_SIDE_METERS).then(|| (reference / 8).clamp(256, 2048))
     }
 
     /// Borrow the lock-free custom-active [`AtomicBool`] flag read by x86 detours.
@@ -1041,6 +1373,18 @@ impl RegionEnvironmentRegistry {
             }
         }
         let mut state = self.state.lock();
+        let is_active_or_own_alias = state.active_env.is_some_and(|active| {
+            active == environment
+                || state
+                    .profiles
+                    .get(&active)
+                    .is_some_and(|entry| entry.region_environment == Some(environment))
+        });
+        let mut promoted = if !is_active_or_own_alias {
+            self.promote_pending_reloads_locked(&mut state, Some(environment), false)
+        } else {
+            Vec::new()
+        };
         let found = state_environment_profile(&state, environment)
             .map(|(environment_id, entry)| (environment_id, entry.is_custom(), entry.profile));
         match found {
@@ -1058,6 +1402,7 @@ impl RegionEnvironmentRegistry {
                     Some(profile)
                 };
                 drop(state);
+                log_promoted_region_reloads(&promoted);
                 // Publish the owning profile's city environment, never the accepted alias, so the
                 // load-time scope and the instance gate name the same profile. A
                 // stale/previous scope is replaced rather than merged.
@@ -1074,7 +1419,9 @@ impl RegionEnvironmentRegistry {
                 if state.active_env.take().is_some() {
                     self.refresh_active(&mut state);
                 }
+                promoted.extend(self.promote_pending_reloads_locked(&mut state, None, true));
                 drop(state);
+                log_promoted_region_reloads(&promoted);
                 self.set_city_scope(None, CityScopeSource::InstanceGate);
                 None
             }
@@ -1321,6 +1668,7 @@ impl RegionEnvironmentRegistry {
                 self.city_scope_known.store(true, Ordering::Release);
             }
             None => {
+                self.city_view_active.store(false, Ordering::Release);
                 self.city_scope_known.store(false, Ordering::Release);
                 self.city_scope_environment.store(0, Ordering::Release);
                 self.city_scope_source.store(0, Ordering::Release);
@@ -1675,7 +2023,7 @@ impl RegionEnvironmentRegistry {
         environment_id: u64,
         profile: CityDimensionProfile,
     ) -> Result<(), String> {
-        self.register_profile_with_context(owner, environment_id, profile, false)
+        self.register_profile_with_context(owner, environment_id, profile, false, None)
     }
 
     /// Register or replace a **declared region city** profile under `owner`.
@@ -1694,7 +2042,49 @@ impl RegionEnvironmentRegistry {
         environment_id: u64,
         profile: CityDimensionProfile,
     ) -> Result<(), String> {
-        self.register_profile_with_context(owner, environment_id, profile, true)
+        self.register_profile_with_context(owner, environment_id, profile, true, None)
+    }
+
+    /// Register or replace a **declared region city** profile under `owner` together with its
+    /// [`DeclaredCityIdentity`] metadata for hybrid live hot-reload structural diffing.
+    pub fn register_declared_city_profile_with_identity(
+        &self,
+        owner: &str,
+        environment_id: u64,
+        profile: CityDimensionProfile,
+        identity: DeclaredCityIdentity,
+    ) -> Result<(), String> {
+        self.register_profile_with_context(owner, environment_id, profile, true, Some(identity))
+    }
+
+    /// Attach or update the Schema 4 authored raster class `(rasterWidth, rasterHeight)` on an
+    /// already-registered declared city profile owned by `owner`.
+    pub fn set_declared_city_raster_class(
+        &self,
+        owner: &str,
+        environment_id: u64,
+        raster_class: (u32, u32),
+    ) {
+        let mut state = self.state.lock();
+        if let Some(entry) = state.profiles.get_mut(&environment_id)
+            && entry.owner == owner
+        {
+            entry
+                .identity
+                .get_or_insert_with(DeclaredCityIdentity::default)
+                .raster_class = Some(raster_class);
+        }
+    }
+
+    /// Record the loader runtime-state directory used by the latest region-declaration pass so
+    /// Schema 4 live hot-reloads can read persisted `allocation-state.toon` pins.
+    pub fn record_runtime_state_dir(&self, runtime_state_dir: &Path) {
+        self.state.lock().runtime_state_dir = Some(runtime_state_dir.to_path_buf());
+    }
+
+    /// Return the last recorded loader runtime-state directory, if any.
+    pub fn runtime_state_dir(&self) -> Option<PathBuf> {
+        self.state.lock().runtime_state_dir.clone()
     }
 
     /// Shared registration body: `declared_custom` marks a declared region city (see
@@ -1705,13 +2095,20 @@ impl RegionEnvironmentRegistry {
         environment_id: u64,
         profile: CityDimensionProfile,
         declared_custom: bool,
+        identity: Option<DeclaredCityIdentity>,
     ) -> Result<(), String> {
         // Resolve the side-based default variant before storing: explicit declarations
-        // (`source=config`) pass through unchanged; a default profile materializes its effective
-        // variant while keeping `source=default` for the activation log.
-        let profile = profile
-            .resolve_layer_variant()
-            .map_err(|error| format!("invalid layer-variant side: {error}"))?;
+        // (`source=config`) pass through unchanged; a default profile applies the renderer preset
+        // override (e.g., `Low` -> `Minimal`) when armed, or materializes its side-based default.
+        let profile = if profile.layer_variant_source() == simoder_formats::LayerVariantSource::Default
+            && let Some(override_variant) = layer_variant_override()
+        {
+            profile.with_layer_variant(override_variant)
+        } else {
+            profile
+                .resolve_layer_variant()
+                .map_err(|error| format!("invalid layer-variant side: {error}"))?
+        };
         let mut state = self.state.lock();
         if let Some(existing) = state.profiles.get(&environment_id)
             && existing.owner != owner
@@ -1726,10 +2123,95 @@ impl RegionEnvironmentRegistry {
                 profile,
                 region_environment: None,
                 declared_custom,
+                identity,
             },
         );
         self.refresh_active(&mut state);
         Ok(())
+    }
+
+    /// Validate and replace all profiles owned by `owner` under an already-held [`RegistryState`]
+    /// lock, merging declared region profiles (`declared_custom = true`) with any distinct
+    /// scripted profiles (`declared_custom = false`).
+    fn apply_owner_profiles_locked(
+        state: &mut RegistryState,
+        owner: &str,
+        declared_profiles: &[DeclaredRegionProfile],
+        scripted_profiles: &[(u64, CityDimensionProfile)],
+    ) -> Result<usize, String> {
+        let mut resolved_declared: BTreeMap<u64, DeclaredRegionProfile> = BTreeMap::new();
+        for entry in declared_profiles {
+            let profile = entry
+                .profile
+                .resolve_layer_variant()
+                .map_err(|error| format!("invalid layer-variant side: {error}"))?;
+            resolved_declared.insert(
+                entry.environment_id,
+                DeclaredRegionProfile {
+                    environment_id: entry.environment_id,
+                    profile,
+                    region_environment: entry.region_environment,
+                    identity: entry.identity.clone(),
+                },
+            );
+        }
+
+        let mut resolved_scripted: BTreeMap<u64, CityDimensionProfile> = BTreeMap::new();
+        for &(environment_id, profile) in scripted_profiles {
+            if resolved_declared.contains_key(&environment_id) {
+                continue;
+            }
+            let profile = profile
+                .resolve_layer_variant()
+                .map_err(|error| format!("invalid layer-variant side: {error}"))?;
+            resolved_scripted.insert(environment_id, profile);
+        }
+
+        for &environment_id in resolved_declared.keys().chain(resolved_scripted.keys()) {
+            if let Some(existing) = state.profiles.get(&environment_id)
+                && existing.owner != owner
+            {
+                return Err(environment_already_owned(environment_id, &existing.owner));
+            }
+        }
+
+        let retained_aliases: BTreeMap<u64, Option<u64>> = state
+            .profiles
+            .iter()
+            .filter(|(_, entry)| entry.owner == owner)
+            .map(|(&environment_id, entry)| (environment_id, entry.region_environment))
+            .collect();
+        state.profiles.retain(|_, entry| entry.owner != owner);
+
+        let total = resolved_declared.len() + resolved_scripted.len();
+        for (environment_id, declared) in resolved_declared {
+            state.profiles.insert(
+                environment_id,
+                RegisteredProfile {
+                    owner: owner.to_string(),
+                    profile: declared.profile,
+                    // Trust the validated declaration's alias directly (legacy reloads already
+                    // preserve existing aliases; Schema 4 computes `Some`/`None` authoritatively
+                    // so a dropped alias is cleared instead of resurrected).
+                    region_environment: declared.region_environment,
+                    declared_custom: true,
+                    identity: Some(declared.identity),
+                },
+            );
+        }
+        for (environment_id, profile) in resolved_scripted {
+            state.profiles.insert(
+                environment_id,
+                RegisteredProfile {
+                    owner: owner.to_string(),
+                    profile,
+                    region_environment: retained_aliases.get(&environment_id).copied().flatten(),
+                    declared_custom: false,
+                    identity: None,
+                },
+            );
+        }
+        Ok(total)
     }
 
     /// Atomically replace the complete profile set owned by `owner`.
@@ -1753,47 +2235,442 @@ impl RegionEnvironmentRegistry {
         owner: &str,
         entries: &[(u64, CityDimensionProfile)],
     ) -> Result<(), String> {
-        let deduplicated: BTreeMap<u64, CityDimensionProfile> = entries
-            .iter()
-            .map(|&(environment_id, profile)| {
-                profile
-                    .resolve_layer_variant()
-                    .map(|profile| (environment_id, profile))
-                    .map_err(|error| format!("invalid layer-variant side: {error}"))
-            })
-            .collect::<Result<_, _>>()?;
-
         let mut state = self.state.lock();
-        for &environment_id in deduplicated.keys() {
+        Self::apply_owner_profiles_locked(&mut state, owner, &[], entries)?;
+        self.refresh_active(&mut state);
+        Ok(())
+    }
+
+    /// Inspect the currently active loaded city owned by `owner`, if any.
+    ///
+    /// Returns `None` when no city is active (`active_env == None`) or when the currently active
+    /// city belongs to a different owner.
+    pub fn active_city_for_owner(&self, owner: &str) -> Option<LiveActiveCityProfile> {
+        let state = self.state.lock();
+        Self::active_city_for_owner_locked(&state, owner)
+    }
+
+    /// Inspect the currently active **declared** region city (`declared_custom == true`) owned by
+    /// `owner`, if any.
+    ///
+    /// Used when a mod no longer ships a region declaration (`region.toon` / `schemaVersion = 4`
+    /// removed) so an active declared city is never silently pruned back to vanilla `2048 m`.
+    pub fn active_declared_city_for_owner(&self, owner: &str) -> Option<LiveActiveCityProfile> {
+        let state = self.state.lock();
+        Self::active_declared_city_for_owner_locked(&state, owner)
+    }
+
+    /// Lock-held helper implementing [`Self::active_city_for_owner`].
+    fn active_city_for_owner_locked(
+        state: &RegistryState,
+        owner: &str,
+    ) -> Option<LiveActiveCityProfile> {
+        let active_env = state.active_env?;
+        let entry = state.profiles.get(&active_env)?;
+        if entry.owner != owner {
+            return None;
+        }
+        Some(LiveActiveCityProfile {
+            environment_id: active_env,
+            profile: entry.profile,
+            region_environment: entry.region_environment,
+            identity: entry.identity.clone(),
+        })
+    }
+
+    /// Lock-held helper implementing [`Self::active_declared_city_for_owner`].
+    fn active_declared_city_for_owner_locked(
+        state: &RegistryState,
+        owner: &str,
+    ) -> Option<LiveActiveCityProfile> {
+        let active_env = state.active_env?;
+        let entry = state.profiles.get(&active_env)?;
+        if entry.owner != owner || !entry.declared_custom {
+            return None;
+        }
+        Some(LiveActiveCityProfile {
+            environment_id: active_env,
+            profile: entry.profile,
+            region_environment: entry.region_environment,
+            identity: entry.identity.clone(),
+        })
+    }
+
+    /// Snapshot declared `"{region_id}/{city_id}" -> environment_id` pins currently registered for
+    /// `owner`, plus all `environment_id`s occupied by foreign owners.
+    ///
+    /// Used by Schema 4 live hot-reload to preserve existing city environment allocations and
+    /// prevent cross-owner collisions when allocating newly added cities.
+    pub fn schema4_reload_environment_pins(
+        &self,
+        owner: &str,
+    ) -> (BTreeMap<String, u32>, Vec<u32>) {
+        let state = self.state.lock();
+        let mut owner_pins = BTreeMap::new();
+        let mut foreign_envs = Vec::new();
+        for (&env_id, entry) in &state.profiles {
+            let Ok(env_u32) = u32::try_from(env_id) else {
+                continue;
+            };
+            if entry.owner == owner {
+                if let Some(identity) = &entry.identity
+                    && !identity.region_id.is_empty()
+                    && !identity.city_id.is_empty()
+                {
+                    owner_pins.insert(
+                        format!("{}/{}", identity.region_id, identity.city_id),
+                        env_u32,
+                    );
+                }
+            } else {
+                foreign_envs.push(env_u32);
+            }
+        }
+        (owner_pins, foreign_envs)
+    }
+
+    /// Return the owner of `environment_id` when a *different* owner already registered it.
+    pub fn foreign_environment_owner(&self, owner: &str, environment_id: u64) -> Option<String> {
+        let state = self.state.lock();
+        state
+            .profiles
+            .get(&environment_id)
+            .filter(|entry| entry.owner != owner)
+            .map(|entry| entry.owner.clone())
+    }
+
+    /// Return the currently registered region alias for `(owner, environment_id)`, if any.
+    pub fn owner_environment_alias(&self, owner: &str, environment_id: u64) -> Option<u64> {
+        let state = self.state.lock();
+        state
+            .profiles
+            .get(&environment_id)
+            .filter(|entry| entry.owner == owner)
+            .and_then(|entry| entry.region_environment)
+    }
+
+    /// Atomically commit one reload draft's [`RegionDraftAction`] plus scripted `entries`.
+    ///
+    /// - [`RegionDraftAction::ScriptedOnly`]: if `owner` currently owns an active **declared**
+    ///   city (e.g. `region.toon` or `schemaVersion = 4` was removed while the city is loaded),
+    ///   preserves the live city untouched and stages `ActiveCityRemoved` as `pending_next_load`
+    ///   instead of silently degrading scalars to vanilla `2048 m`; otherwise exact-replaces
+    ///   `owner`'s scripted profiles and clears any stale pending/reload status.
+    /// - [`RegionDraftAction::ApplyDeclaredLive`] and [`RegionDraftAction::StagePendingNextLoad`]:
+    ///   symmetrically re-verify `active_city_for_owner_locked` under the single registry lock so
+    ///   concurrent city load, unload, or switch (`A -> B`) between evaluation and publication
+    ///   always produces an exact, race-free decision (`AppliedLive`, `AppliedLiveSessionSafe`, or
+    ///   `PendingNextLoad` for the *currently* active city).
+    ///
+    /// Returns `Ok(Some(pending))` when the reload was staged as `pending_next_load` (so the
+    /// caller can emit the structured [`super::REGION_RELOAD_PENDING_NEXT_LOAD`] notice after the
+    /// full publish transaction succeeds), or `Ok(None)` when applied live.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation or cross-owner collision error without mutating registry state.
+    pub fn commit_region_reload(
+        &self,
+        owner: &str,
+        generation: u64,
+        action: RegionDraftAction,
+        scripted_entries: &[(u64, CityDimensionProfile)],
+    ) -> Result<Option<PendingRegionReload>, String> {
+        let mut state = self.state.lock();
+        match action {
+            RegionDraftAction::ScriptedOnly => {
+                if let Some(active) = Self::active_declared_city_for_owner_locked(&state, owner) {
+                    let declaration = if active
+                        .identity
+                        .as_ref()
+                        .and_then(|identity| identity.raster_class)
+                        .is_some()
+                    {
+                        RegionDeclarationKind::Schema4Manifest
+                    } else {
+                        RegionDeclarationKind::LegacyRegionToon
+                    };
+                    return self.stage_pending_reload_locked(
+                        &mut state,
+                        PendingRegionReload::new(
+                            owner,
+                            generation,
+                            declaration,
+                            active.to_snapshot(),
+                            vec![StructuralChangeField::ActiveCityRemoved],
+                            Vec::new(),
+                            scripted_entries.to_vec(),
+                        ),
+                    );
+                }
+                Self::apply_owner_profiles_locked(&mut state, owner, &[], scripted_entries)?;
+                state.pending_reloads.remove(owner);
+                state.reload_statuses.remove(owner);
+                self.refresh_active(&mut state);
+                Ok(None)
+            }
+            RegionDraftAction::ApplyDeclaredLive {
+                declaration,
+                declared_profiles,
+                preserved_active_city: _,
+            } => self.commit_declared_profiles_locked(
+                &mut state,
+                owner,
+                generation,
+                declaration,
+                declared_profiles,
+                scripted_entries,
+            ),
+            RegionDraftAction::StagePendingNextLoad(pending) => self
+                .commit_declared_profiles_locked(
+                    &mut state,
+                    owner,
+                    generation,
+                    pending.declaration,
+                    pending.declared_profiles,
+                    scripted_entries,
+                ),
+        }
+    }
+
+    /// Unified lock-held commit path for both [`RegionDraftAction::ApplyDeclaredLive`] and
+    /// [`RegionDraftAction::StagePendingNextLoad`].
+    ///
+    /// Always re-reads `active_city_for_owner_locked` under the mutex so concurrent city loads,
+    /// unloads, or `A -> B` switches between evaluation and commit are handled symmetrically.
+    fn commit_declared_profiles_locked(
+        &self,
+        state: &mut RegistryState,
+        owner: &str,
+        generation: u64,
+        declaration: RegionDeclarationKind,
+        declared_profiles: Vec<DeclaredRegionProfile>,
+        scripted_entries: &[(u64, CityDimensionProfile)],
+    ) -> Result<Option<PendingRegionReload>, String> {
+        let live_active = Self::active_city_for_owner_locked(state, owner);
+        if let Some(active) = &live_active {
+            let changed_fields = diff_active_city_structural_changes(active, &declared_profiles);
+            if !changed_fields.is_empty() {
+                return self.stage_pending_reload_locked(
+                    state,
+                    PendingRegionReload::new(
+                        owner,
+                        generation,
+                        declaration,
+                        active.to_snapshot(),
+                        changed_fields,
+                        declared_profiles,
+                        scripted_entries.to_vec(),
+                    ),
+                );
+            }
+        }
+
+        let profile_count = Self::apply_owner_profiles_locked(
+            state,
+            owner,
+            &declared_profiles,
+            scripted_entries,
+        )?;
+        state.pending_reloads.remove(owner);
+        let status = match live_active {
+            Some(active) => RegionReloadStatus::AppliedLiveSessionSafe {
+                generation,
+                preserved_environment_id: active.environment_id,
+                profile_count,
+            },
+            None => RegionReloadStatus::AppliedLive {
+                generation,
+                profile_count,
+            },
+        };
+        state.reload_statuses.insert(owner.to_owned(), status);
+        self.refresh_active(state);
+        Ok(None)
+    }
+
+    /// Validate cross-owner uniqueness and stage one [`PendingRegionReload`] under the mutex
+    /// without mutating live profiles or active city scalars.
+    fn stage_pending_reload_locked(
+        &self,
+        state: &mut RegistryState,
+        pending: PendingRegionReload,
+    ) -> Result<Option<PendingRegionReload>, String> {
+        Self::validate_no_foreign_collision_locked(
+            state,
+            &pending.mod_id,
+            &pending.declared_profiles,
+            &pending.scripted_profiles,
+        )?;
+        let owner = pending.mod_id.clone();
+        state.pending_reloads.insert(owner.clone(), pending.clone());
+        state.reload_statuses.insert(
+            owner,
+            RegionReloadStatus::PendingNextLoad(pending.clone()),
+        );
+        Ok(Some(pending))
+    }
+
+    /// Validate that none of the staged declared or scripted environments collide with another
+    /// owner's live profiles.
+    fn validate_no_foreign_collision_locked(
+        state: &RegistryState,
+        owner: &str,
+        declared_profiles: &[DeclaredRegionProfile],
+        scripted_profiles: &[(u64, CityDimensionProfile)],
+    ) -> Result<(), String> {
+        for entry in declared_profiles {
+            if let Some(existing) = state.profiles.get(&entry.environment_id)
+                && existing.owner != owner
+            {
+                return Err(environment_already_owned(
+                    entry.environment_id,
+                    &existing.owner,
+                ));
+            }
+        }
+        for &(environment_id, _) in scripted_profiles {
             if let Some(existing) = state.profiles.get(&environment_id)
                 && existing.owner != owner
             {
                 return Err(environment_already_owned(environment_id, &existing.owner));
             }
         }
-
-        let retained_aliases: BTreeMap<u64, Option<u64>> = state
-            .profiles
-            .iter()
-            .filter(|(_, entry)| entry.owner == owner)
-            .map(|(&environment_id, entry)| (environment_id, entry.region_environment))
-            .collect();
-        state.profiles.retain(|_, entry| entry.owner != owner);
-        for (environment_id, profile) in deduplicated {
-            state.profiles.insert(
-                environment_id,
-                RegisteredProfile {
-                    owner: owner.to_string(),
-                    profile,
-                    region_environment: retained_aliases.get(&environment_id).copied().flatten(),
-                    // A Lua/base reload replaces engine-registered profiles only; declared region
-                    // cities ride the mount/declaration path and never this transaction.
-                    declared_custom: false,
-                },
-            );
-        }
-        self.refresh_active(&mut state);
         Ok(())
+    }
+
+    /// Return the staged `pending_next_load` reload for `owner`, if one is waiting.
+    pub fn pending_reload(&self, owner: &str) -> Option<PendingRegionReload> {
+        self.state.lock().pending_reloads.get(owner).cloned()
+    }
+
+    /// Return every currently staged `pending_next_load` reload across all owners, ordered by mod
+    /// id.
+    pub fn pending_reloads(&self) -> Vec<PendingRegionReload> {
+        self.state.lock().pending_reloads.values().cloned().collect()
+    }
+
+    /// Return the typed status of the most recent region-mod hot-reload for `owner`, if any.
+    pub fn region_reload_status(&self, owner: &str) -> Option<RegionReloadStatus> {
+        self.state.lock().reload_statuses.get(owner).cloned()
+    }
+
+    /// Clear any staged `pending_next_load` entry for `owner` (used after a full declaration pass
+    /// freshly applied `owner`), keeping `reload_statuses` strictly consistent with
+    /// `pending_reloads`.
+    pub(crate) fn clear_pending_reload(&self, owner: &str) {
+        let mut state = self.state.lock();
+        state.pending_reloads.remove(owner);
+        Self::clear_pending_status_locked(&mut state, owner);
+    }
+
+    /// Remove a stale [`RegionReloadStatus::PendingNextLoad`] entry for `owner` so
+    /// `reload_statuses` can never report a pending reload absent from `pending_reloads`.
+    fn clear_pending_status_locked(state: &mut RegistryState, owner: &str) {
+        if matches!(
+            state.reload_statuses.get(owner),
+            Some(RegionReloadStatus::PendingNextLoad(_))
+        ) {
+            state.reload_statuses.remove(owner);
+        }
+    }
+
+    /// Promote all staged `pending_next_load` reloads whose protected active city is no longer
+    /// active, returning the promoted owner mod ids.
+    pub fn apply_pending_reloads(&self) -> Vec<String> {
+        let mut state = self.state.lock();
+        let promoted = self.promote_pending_reloads_locked(&mut state, None, true);
+        drop(state);
+        log_promoted_region_reloads(&promoted);
+        promoted
+    }
+
+    /// Promote eligible staged `pending_next_load` reloads right before activating
+    /// `target_environment`.
+    ///
+    /// - When `force_all` is `true` (e.g. a fresh [`CityScopeSource::LoadDispatch`]), every staged
+    ///   reload promotes before the new city activates.
+    /// - When no city is currently active (`active_env == None`), every staged reload promotes.
+    /// - When transitioning from an active city to a *different* `target_environment`, staged
+    ///   reloads whose protected active city is not `target_environment` promote.
+    /// - When re-confirming the *same* already-active city (`active_env == Some(target)` with
+    ///   `!force_all`), the active city's staged reload stays deferred so an in-session
+    ///   observation tick never mutates the live city.
+    pub(crate) fn promote_pending_reloads_before_activation(
+        &self,
+        target_environment: u64,
+        force_all: bool,
+    ) -> Vec<String> {
+        let mut state = self.state.lock();
+        let promoted =
+            self.promote_pending_reloads_locked(&mut state, Some(target_environment), force_all);
+        drop(state);
+        log_promoted_region_reloads(&promoted);
+        promoted
+    }
+
+    /// Lock-held promotion of eligible `pending_reloads`.
+    fn promote_pending_reloads_locked(
+        &self,
+        state: &mut RegistryState,
+        target_environment: Option<u64>,
+        force_all: bool,
+    ) -> Vec<String> {
+        if state.pending_reloads.is_empty() {
+            return Vec::new();
+        }
+        let eligible_owners: Vec<String> = state
+            .pending_reloads
+            .iter()
+            .filter(|(_, pending)| {
+                if force_all || state.active_env.is_none() {
+                    return true;
+                }
+                match (state.active_env, target_environment) {
+                    (Some(active), Some(target)) if active != target => {
+                        pending.active_city.environment_id != target
+                    }
+                    _ => false,
+                }
+            })
+            .map(|(owner, _)| owner.clone())
+            .collect();
+
+        if eligible_owners.is_empty() {
+            return Vec::new();
+        }
+
+        let mut promoted = Vec::new();
+        for owner in eligible_owners {
+            let Some(pending) = state.pending_reloads.remove(&owner) else {
+                continue;
+            };
+            match Self::apply_owner_profiles_locked(
+                state,
+                &owner,
+                &pending.declared_profiles,
+                &pending.scripted_profiles,
+            ) {
+                Ok(profile_count) => {
+                    state.reload_statuses.insert(
+                        owner.clone(),
+                        RegionReloadStatus::PromotedOnNextLoad {
+                            generation: pending.generation,
+                            profile_count,
+                        },
+                    );
+                    promoted.push(owner);
+                }
+                Err(error) => {
+                    Self::clear_pending_status_locked(state, &owner);
+                    log_pending_reload_promotion_failed(&owner, &error);
+                }
+            }
+        }
+        if !promoted.is_empty() {
+            self.refresh_active(state);
+        }
+        promoted
     }
 
     /// Return every `(environment_id, profile)` owned by `owner` for read-only introspection.
@@ -1812,11 +2689,9 @@ impl RegionEnvironmentRegistry {
 
     /// Capture the complete reversible state a failed publication must restore.
     ///
-    /// The snapshot carries the owner's profiles **and** the registry's selected
-    /// `environment_id`, because
-    /// [`Self::replace_owner_profiles`] prunes an owner's dropped environments and a dropped
-    /// environment that happened to be selected falls back to vanilla. Restoring the profiles
-    /// alone would leave the city on `2048 m` scalars for the rest of the session.
+    /// The snapshot carries the owner's profiles (including `declared_custom` and declaration
+    /// identity), any staged `pending_next_load` reload, the reload status, **and** the
+    /// registry's selected `environment_id`, so a rolled-back reload leaves zero side effects.
     pub fn snapshot_owner(&self, owner: &str) -> OwnerProfileSnapshot {
         let state = self.state.lock();
         OwnerProfileSnapshot {
@@ -1824,11 +2699,17 @@ impl RegionEnvironmentRegistry {
                 .profiles
                 .iter()
                 .filter(|(_, entry)| entry.owner == owner)
-                .map(|(&environment_id, entry)| {
-                    (environment_id, entry.profile, entry.region_environment)
+                .map(|(&environment_id, entry)| SnapshotProfileEntry {
+                    environment_id,
+                    profile: entry.profile,
+                    region_environment: entry.region_environment,
+                    declared_custom: entry.declared_custom,
+                    identity: entry.identity.clone(),
                 })
                 .collect(),
             active_env: state.active_env,
+            pending_reload: state.pending_reloads.get(owner).cloned(),
+            reload_status: state.reload_statuses.get(owner).cloned(),
         }
     }
 
@@ -1846,18 +2727,37 @@ impl RegionEnvironmentRegistry {
     pub(crate) fn restore_owner(&self, owner: &str, snapshot: &OwnerProfileSnapshot) {
         let mut state = self.state.lock();
         state.profiles.retain(|_, entry| entry.owner != owner);
-        for &(environment_id, profile, region_environment) in &snapshot.profiles {
+        for entry in &snapshot.profiles {
             state.profiles.insert(
-                environment_id,
+                entry.environment_id,
                 RegisteredProfile {
                     owner: owner.to_string(),
-                    profile,
-                    region_environment,
-                    // Snapshots are taken/restored for Lua/base owners (declared region cities are
-                    // not reloaded through this transaction).
-                    declared_custom: false,
+                    profile: entry.profile,
+                    region_environment: entry.region_environment,
+                    declared_custom: entry.declared_custom,
+                    identity: entry.identity.clone(),
                 },
             );
+        }
+        match &snapshot.pending_reload {
+            Some(pending) => {
+                state
+                    .pending_reloads
+                    .insert(owner.to_owned(), pending.clone());
+            }
+            None => {
+                state.pending_reloads.remove(owner);
+            }
+        }
+        match &snapshot.reload_status {
+            Some(status) => {
+                state
+                    .reload_statuses
+                    .insert(owner.to_owned(), status.clone());
+            }
+            None => {
+                state.reload_statuses.remove(owner);
+            }
         }
         if state.active_env.is_none()
             && let Some(previous) = snapshot.active_env
@@ -1883,11 +2783,14 @@ impl RegionEnvironmentRegistry {
         true
     }
 
-    /// Remove all profiles owned by `owner` (called on mod revocation/unload).
+    /// Remove all profiles and staged pending reloads owned by `owner` (called on mod
+    /// revocation/unload).
     pub fn unregister_owner_profiles(&self, owner: &str) -> usize {
         let mut state = self.state.lock();
         let before = state.profiles.len();
         state.profiles.retain(|_, entry| entry.owner != owner);
+        state.pending_reloads.remove(owner);
+        state.reload_statuses.remove(owner);
         self.refresh_active(&mut state);
         before - state.profiles.len()
     }
@@ -1901,11 +2804,15 @@ impl RegionEnvironmentRegistry {
         Some(profile)
     }
 
-    /// Deactivate the current custom environment and restore the vanilla `2048 m` fast-path.
+    /// Deactivate the current custom environment, restore the vanilla `2048 m` fast-path, and
+    /// promote any staged `pending_next_load` region reloads now that no city is active.
     pub fn clear_active_environment(&self) {
         let mut state = self.state.lock();
         state.active_env = None;
         self.refresh_active(&mut state);
+        let promoted = self.promote_pending_reloads_locked(&mut state, None, true);
+        drop(state);
+        log_promoted_region_reloads(&promoted);
     }
 
     /// Return the currently active [`CityDimensionProfile`], or `None` for vanilla `2048 m`.
@@ -2536,5 +3443,393 @@ mod shared_alias_site_state_tests {
             registry.active_profile().map(|profile| profile.eco_side()),
             Some(512)
         );
+    }
+}
+
+#[cfg(test)]
+mod hybrid_reload_transaction_tests {
+    use super::*;
+    use crate::region_engine::reload_state::ActiveCitySnapshot;
+
+    const OWNER: &str = "mod.hybrid";
+    const ENV_A: u64 = 0x534D_0100;
+    const ENV_B: u64 = 0x534D_0101;
+    const ENV_NEW: u64 = 0x534D_0102;
+    const ALIAS: u64 = 0x6BEC_5DFF;
+
+    fn profile_8k() -> CityDimensionProfile {
+        CityDimensionProfile::new(8192, 512, 1024, 1024, 4096)
+            .unwrap()
+            .resolve_layer_variant()
+            .unwrap()
+    }
+
+    fn profile_4k() -> CityDimensionProfile {
+        CityDimensionProfile::new(4096, 256, 512, 512, 2048)
+            .unwrap()
+            .resolve_layer_variant()
+            .unwrap()
+    }
+
+    fn declared_entry(
+        env: u64,
+        profile: CityDimensionProfile,
+        city_id: &str,
+        alias: Option<u64>,
+    ) -> DeclaredRegionProfile {
+        DeclaredRegionProfile {
+            environment_id: env,
+            profile,
+            region_environment: alias,
+            identity: DeclaredCityIdentity {
+                region_id: "testregion".into(),
+                city_id: city_id.into(),
+                raster_class: Some((1024, 1024)),
+                declared_rasters: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// AUD-69-001: `ScriptedOnly` must never prune an active declared city to vanilla 2048 m;
+    /// when no declared city is active, `ScriptedOnly` clears stale pending/reload status.
+    #[test]
+    fn scripted_only_protects_active_declared_city_and_clears_stale_status_when_idle() {
+        let registry = RegionEnvironmentRegistry::new();
+        registry
+            .register_declared_city_profile_with_identity(
+                OWNER,
+                ENV_A,
+                profile_8k(),
+                DeclaredCityIdentity {
+                    region_id: "superflat".into(),
+                    city_id: "box-a".into(),
+                    raster_class: None,
+                    declared_rasters: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        registry.activate_environment(ENV_A).unwrap();
+
+        let staged = registry
+            .commit_region_reload(OWNER, 2, RegionDraftAction::ScriptedOnly, &[])
+            .unwrap()
+            .expect("active declared city must stage ActiveCityRemoved instead of pruning");
+        assert_eq!(
+            staged.changed_fields,
+            vec![StructuralChangeField::ActiveCityRemoved]
+        );
+        assert_eq!(registry.active_environment_id(), Some(ENV_A));
+        assert_eq!(registry.active_profile().map(|p| p.side_meters()), Some(8192));
+        assert!(registry.pending_reload(OWNER).is_some());
+
+        // Return to menu -> promotes removal.
+        registry.clear_active_environment();
+        assert_eq!(registry.get_profile(ENV_A), None);
+        assert!(matches!(
+            registry.region_reload_status(OWNER),
+            Some(RegionReloadStatus::PromotedOnNextLoad { generation: 2, profile_count: 0 })
+        ));
+
+        // Subsequent ScriptedOnly commit while idle clears stale reload_status completely.
+        assert!(
+            registry
+                .commit_region_reload(OWNER, 3, RegionDraftAction::ScriptedOnly, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(registry.pending_reload(OWNER), None);
+        assert_eq!(registry.region_reload_status(OWNER), None);
+    }
+
+    /// AUD-69-002: `promote_pending_reloads_locked` on foreign collision `Err` and
+    /// `clear_pending_reload` must both clear `PendingNextLoad` from `reload_statuses`.
+    #[test]
+    fn pending_reloads_and_reload_statuses_stay_invariant_on_promotion_error_and_clear() {
+        // Path 1: promotion fails due to a foreign owner claiming ENV_NEW while reload was pending.
+        let registry = RegionEnvironmentRegistry::new();
+        registry
+            .register_declared_city_profile(OWNER, ENV_A, profile_8k())
+            .unwrap();
+        registry.activate_environment(ENV_A).unwrap();
+
+        let pending_action = RegionDraftAction::StagePendingNextLoad(PendingRegionReload::new(
+            OWNER,
+            2,
+            RegionDeclarationKind::LegacyRegionToon,
+            ActiveCitySnapshot {
+                environment_id: ENV_A,
+                region_id: None,
+                city_id: None,
+                preserved_profile: profile_8k(),
+            },
+            vec![StructuralChangeField::CityDimensions],
+            vec![
+                declared_entry(ENV_A, profile_4k(), "a", None),
+                declared_entry(ENV_NEW, profile_4k(), "new", None),
+            ],
+            Vec::new(),
+        ));
+        assert!(
+            registry
+                .commit_region_reload(OWNER, 2, pending_action, &[])
+                .unwrap()
+                .is_some()
+        );
+        // Another mod claims ENV_NEW before unload.
+        registry
+            .register_declared_city_profile("mod.foreign", ENV_NEW, profile_4k())
+            .unwrap();
+
+        // Unload triggers promotion; promotion fails on ENV_NEW collision and must clear BOTH
+        // `pending_reloads` and stale `PendingNextLoad` from `reload_statuses`.
+        registry.clear_active_environment();
+        assert_eq!(registry.pending_reload(OWNER), None);
+        assert_eq!(
+            registry.region_reload_status(OWNER),
+            None,
+            "failed promotion must not leave reload_statuses stuck at PendingNextLoad"
+        );
+        assert_eq!(
+            registry.get_profile(ENV_A).map(|p| p.side_meters()),
+            Some(8192),
+            "failed promotion keeps previous live profile intact"
+        );
+
+        // Path 2: `clear_pending_reload` (full declaration pass) clears stale `PendingNextLoad`.
+        registry.activate_environment(ENV_A).unwrap();
+        let pending_again = RegionDraftAction::ApplyDeclaredLive {
+            declaration: RegionDeclarationKind::LegacyRegionToon,
+            declared_profiles: vec![declared_entry(ENV_A, profile_4k(), "a", None)],
+            preserved_active_city: None,
+        };
+        assert!(
+            registry
+                .commit_region_reload(OWNER, 3, pending_again, &[])
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            registry.region_reload_status(OWNER),
+            Some(RegionReloadStatus::PendingNextLoad(_))
+        ));
+        registry.clear_pending_reload(OWNER);
+        assert_eq!(registry.pending_reload(OWNER), None);
+        assert_eq!(registry.region_reload_status(OWNER), None);
+    }
+
+    /// AUD-69-003: symmetric lock re-verification handles concurrent unload, load, and `A -> B`
+    /// city switches cleanly for both `StagePendingNextLoad` and `ApplyDeclaredLive`.
+    #[test]
+    fn commit_region_reload_re_evaluates_concurrent_unload_and_city_switch_under_lock() {
+        let registry = RegionEnvironmentRegistry::new();
+        let entry_a_8k = declared_entry(ENV_A, profile_8k(), "a", Some(ALIAS));
+        let entry_b_8k = declared_entry(ENV_B, profile_8k(), "b", Some(ALIAS));
+        let entry_a_4k = declared_entry(ENV_A, profile_4k(), "a", Some(ALIAS));
+        let entry_b_4k = declared_entry(ENV_B, profile_4k(), "b", Some(ALIAS));
+
+        // Seed both A (8k) and B (8k).
+        registry
+            .commit_region_reload(
+                OWNER,
+                1,
+                RegionDraftAction::ApplyDeclaredLive {
+                    declaration: RegionDeclarationKind::Schema4Manifest,
+                    declared_profiles: vec![entry_a_8k.clone(), entry_b_8k.clone()],
+                    preserved_active_city: None,
+                },
+                &[],
+            )
+            .unwrap();
+
+        // Case 1: StagePendingNextLoad planned while A was active, but A unloaded before commit.
+        let stale_pending = RegionDraftAction::StagePendingNextLoad(PendingRegionReload::new(
+            OWNER,
+            2,
+            RegionDeclarationKind::Schema4Manifest,
+            ActiveCitySnapshot {
+                environment_id: ENV_A,
+                region_id: Some("testregion".into()),
+                city_id: Some("a".into()),
+                preserved_profile: profile_8k(),
+            },
+            vec![StructuralChangeField::CityDimensions],
+            vec![entry_a_4k.clone(), entry_b_8k.clone()],
+            Vec::new(),
+        ));
+        assert!(
+            registry
+                .commit_region_reload(OWNER, 2, stale_pending, &[])
+                .unwrap()
+                .is_none(),
+            "concurrent unload before commit must apply live immediately"
+        );
+        assert_eq!(registry.pending_reload(OWNER), None);
+        assert_eq!(registry.get_profile(ENV_A).map(|p| p.side_meters()), Some(4096));
+        assert_eq!(
+            registry.region_reload_status(OWNER),
+            Some(RegionReloadStatus::AppliedLive {
+                generation: 2,
+                profile_count: 2,
+            })
+        );
+
+        // Case 2: StagePendingNextLoad planned while A was active, then switched A -> B before
+        // commit while BOTH A and B changed structurally -> pending must record active_city = B,
+        // so switching B -> A later promotes cleanly!
+        registry.activate_environment(ENV_B).unwrap();
+        let switched_pending = RegionDraftAction::StagePendingNextLoad(PendingRegionReload::new(
+            OWNER,
+            3,
+            RegionDeclarationKind::Schema4Manifest,
+            ActiveCitySnapshot {
+                environment_id: ENV_A,
+                region_id: Some("testregion".into()),
+                city_id: Some("a".into()),
+                preserved_profile: profile_4k(),
+            },
+            vec![StructuralChangeField::CityDimensions],
+            vec![entry_a_8k.clone(), entry_b_4k.clone()],
+            Vec::new(),
+        ));
+        let committed_pending = registry
+            .commit_region_reload(OWNER, 3, switched_pending, &[])
+            .unwrap()
+            .expect("B is active and changed structurally, so commit must defer for B");
+        assert_eq!(
+            committed_pending.active_city.environment_id, ENV_B,
+            "active_city must reflect currently active city B, not stale evaluated city A"
+        );
+        // Switching B -> A via CityObservation promotes because pending protects B != A!
+        let promoted = registry.promote_pending_reloads_before_activation(ENV_A, false);
+        assert_eq!(promoted, vec![OWNER.to_owned()]);
+        assert_eq!(registry.get_profile(ENV_A).map(|p| p.side_meters()), Some(8192));
+        assert_eq!(registry.get_profile(ENV_B).map(|p| p.side_meters()), Some(4096));
+
+        // Case 3: ApplyDeclaredLive with preserved_active_city = Some(ENV_B), but city unloaded
+        // before commit -> status must report AppliedLive (not stale AppliedLiveSessionSafe).
+        registry.clear_active_environment();
+        let unloaded_live = RegionDraftAction::ApplyDeclaredLive {
+            declaration: RegionDeclarationKind::Schema4Manifest,
+            declared_profiles: vec![entry_a_8k, entry_b_4k],
+            preserved_active_city: Some(ENV_B),
+        };
+        assert!(
+            registry
+                .commit_region_reload(OWNER, 4, unloaded_live, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            registry.region_reload_status(OWNER),
+            Some(RegionReloadStatus::AppliedLive {
+                generation: 4,
+                profile_count: 2,
+            })
+        );
+    }
+
+    /// AUD-69-006: dropping `region_environment` (`Some -> None`) in a reloaded declaration clears
+    /// the stored alias instead of resurrecting the previous alias.
+    #[test]
+    fn reload_clears_dropped_region_environment_alias() {
+        let registry = RegionEnvironmentRegistry::new();
+        registry
+            .commit_region_reload(
+                OWNER,
+                1,
+                RegionDraftAction::ApplyDeclaredLive {
+                    declaration: RegionDeclarationKind::Schema4Manifest,
+                    declared_profiles: vec![declared_entry(ENV_A, profile_8k(), "a", Some(ALIAS))],
+                    preserved_active_city: None,
+                },
+                &[],
+            )
+            .unwrap();
+        assert_eq!(registry.owner_environment_alias(OWNER, ENV_A), Some(ALIAS));
+
+        // Reload drops the alias (`None`) while no city is active.
+        registry
+            .commit_region_reload(
+                OWNER,
+                2,
+                RegionDraftAction::ApplyDeclaredLive {
+                    declaration: RegionDeclarationKind::Schema4Manifest,
+                    declared_profiles: vec![declared_entry(ENV_A, profile_8k(), "a", None)],
+                    preserved_active_city: None,
+                },
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            registry.owner_environment_alias(OWNER, ENV_A),
+            None,
+            "dropped region_environment alias must not be resurrected"
+        );
+    }
+
+    #[test]
+    fn background_neighbor_init_is_isolated_only_during_city_view() {
+        let registry = RegionEnvironmentRegistry::new();
+        let poznan_8k = profile_8k();
+        let neighbor_4k = CityDimensionProfile::new(4096, 256, 512, 512, 2048).unwrap();
+        registry
+            .register_declared_city_profile(OWNER, 0x534D_000B, poznan_8k)
+            .unwrap();
+        registry
+            .provision_environment_alias(OWNER, 0x534D_000B, 0x6BEC_5DFF)
+            .unwrap();
+        registry
+            .register_declared_city_profile(OWNER, 0x534D_000D, neighbor_4k)
+            .unwrap();
+        registry.adopt_state_environment(0x534D_000B);
+        registry.set_city_view_active(true);
+
+        // Neighbor initializing during CityView is isolated; active scalars & scope stay 8 km.
+        let kept = registry.is_background_neighbor_init(0x534D_000D);
+        assert_eq!(kept.map(|(env, p)| (env, p.side_meters())), Some((0x534D_000B, 8192)));
+        registry.instance_scalars().apply_profile(&neighbor_4k);
+        assert!(registry.instance_scalars().accepted.load(Ordering::Acquire));
+        assert_eq!(
+            registry.instance_scalars().eco_side_pair[0].load(Ordering::Acquire),
+            256
+        );
+        assert_eq!(
+            f32::from_bits(
+                registry.instance_scalars().play_area_bounds[3].load(Ordering::Acquire)
+            ),
+            2048.0
+        );
+        assert_eq!(registry.city_scope(), Some(0x534D_000B));
+        assert_eq!(
+            f32::from_bits(registry.active_scalars().side_meters_f32_bits.load(Ordering::Acquire)),
+            8192.0
+        );
+
+        // Active city and its own region alias are never treated as background neighbors.
+        assert!(registry.is_background_neighbor_init(0x534D_000B).is_none());
+        assert!(registry.is_background_neighbor_init(0x6BEC_5DFF).is_none());
+
+        // Leaving CityView unlocks normal city switching.
+        registry.set_city_view_active(false);
+        assert!(registry.is_background_neighbor_init(0x534D_000D).is_none());
+
+        // Clearing city scope also clears city_view_active.
+        registry.set_city_view_active(true);
+        registry.set_city_scope(None, CityScopeSource::CityObservation);
+        assert!(!registry.is_city_view_active());
+    }
+
+    #[test]
+    fn runtime_stamp_f0_side_scales_from_active_or_declared_custom_cities() {
+        let registry = RegionEnvironmentRegistry::new();
+        assert_eq!(registry.runtime_stamp_f0_side(), None);
+
+        registry.pre_publish_declared_control_map_rt_side(4096);
+        assert_eq!(registry.runtime_stamp_f0_side(), Some(512));
+
+        registry
+            .register_declared_city_profile(OWNER, 0x534D_000B, profile_8k())
+            .unwrap();
+        assert_eq!(registry.runtime_stamp_f0_side(), Some(1024));
     }
 }

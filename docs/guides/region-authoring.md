@@ -253,7 +253,7 @@ city's region-map position.
   stay **south-first** (row 0 = south edge, matching the engine F0 sampler); city F0 is a
   south-first crop. City-state EcoMap terrain and water-depth layers keep that south-first row
   order; authored deposit masks and static water/oil base layers are copied unchanged; `eco.png`
-  is south-first and its forest/soil EcoMaps keep the same row order.
+  is south-first and its forest/soil/water-table EcoMaps keep the same row order.
 - **Related region-view parity (R6c/v13):** the city-state `DATA_VIEW` unit (`0x9085E5AC`) is
   region-spaced at the own city's centre (instead of the donor-local offset). The R5/R6c anchor,
   `anchor_z` and region-spaced `DATA_VIEW` changes are parity work: they do not make the native
@@ -283,14 +283,17 @@ tiles stay `03E421ED:<regionGroup>:<inst>` ×341 (`0x6BEC5DFF` for the shipped i
 per region). `simoder-convert migrate` extracts the legacy ED tiles
 into `eco.png` (legacy donor flat → flat soil, round-trip verified).
 
-The same `eco.png` also drives synthesized city-state **forest** (`0x1D52BE3E`, G lane) and
-**soil** (`0x28F896A4`, R lane) EcoMaps: each city's box is cropped from the field at its `[map]`
+The same `eco.png` also drives synthesized city-state **forest** (`0x1D52BE3E`, G lane),
+**soil** (`0x28F896A4`, R lane) and **groundwater/water-table** (`0x0F92DC56`, B lane; mirrored
+into static water `0xF99E6CEA`) EcoMaps: each city's box is cropped from the field at its `[map]`
 position in the same south-first row order (columns stay west→east),
 downsampled to the 16 m/px state grid (`side = extent / 16`), and each lane byte `v` scaled to
-`min(v × 257, 65534)` (`0 → 0`, `255 → 65534`). In-city tree density and ground material therefore
-match the region ED field outside the plot; without `eco.png` (or with the flat donor
-`(255,0,255)`) synthesized cities keep the stock forest `0` / soil `65534` maps. EP1
-Confluence-matched cities keep their retail forest/soil maps.
+`min(v × 257, 65534)` (`0 → 0`, `255 → 65534`). In-city tree density and grass material
+`sqrt(soil × groundwater)` therefore match the region ED field outside the plot. Authored water
+deposit masks still supply the claim-card water rating; they reach the state water layers only when
+`eco.png` is absent. Without `eco.png` (or with the flat donor `(255,0,255)`) synthesized cities
+keep the stock forest `0` / soil `65534` / water-table `65534` maps. EP1 Confluence-matched cities
+keep their retail forest/soil/water maps.
 
 ### UI artwork and Create Game preview
 
@@ -329,10 +332,11 @@ geometry (`greatWorks: []` is fine, or authored slots as above) in the launcher'
 (canonical metres up to 16 km, `16384 / regionExtent` downscale above); `postcard` keeps the
 default missing-template URL. Artwork determines the visual
 city plots/region diorama; custom-template city markers are scaled by the claim overlay to the
-city's real footprint fraction (`city extent / region extent`): an 8 km city covers the whole
-1000x562 region map in an 8 km region (100%), 500x281 in a 16 km region (50%) and 250x141 in a
-32 km region (25%); a marker at or below 0.125 on both axes (2 km in 16 km or smaller) or with a
-zero footprint on either axis keeps the retail 100x64 marker, while retail templates keep the
+city's real footprint fraction (`city extent / region extent`) on both axes: an 8 km city covers
+the whole 1000x562 region map in an 8 km region (100%), 500x281 in a 16 km region (50%) and
+250x141 in a 32 km region (25%); a 4 km city in a 32 km region (12.5%) is 125x70 and a 2 km city
+there (6.25%) is 63x35 (4 km in a 16 km region = 250x141); a marker with a zero footprint on
+either axis keeps the retail 100x64 marker, while retail templates keep the
 fixed retail marker;
 the claim-card Zoom crop is derived from `ui.isometricMap`, so author a 1280x720 isometric map
 whose content spans the region extent for a faithful city preview.
@@ -380,11 +384,14 @@ Mount runs at startup and is **re-applied in-session** when the enabled region-d
 changes: enabling a region mod in the Mods menu (or `simoder_set_mod_enabled`) applies its
 declaration and mounts its package, and disabling unloads it (profiles/templates/packages) while
 keeping slot/allocation pins so a re-enable restores the same identity. Ordinary mod toggles do
-not re-run the pass. An edited mounted tree is applied by disable→enable or a restart; the mod
-script watcher still refuses a Luau generation reload of any mod that declares a region with the
-named reason `REGION_HOT_RELOAD_REFUSED` (a reload publication cannot re-stage declarations), so
-the active region profile is never pruned and dimensions never silently fall back to vanilla; see
-the [hot-reload matrix](#hot-reload-matrix-t9).
+not re-run the pass. Live script-edit hot-reload of a region-declaring mod re-reads and strictly
+validates its declaration fail-closed: malformed declarations are refused with
+`REGION_HOT_RELOAD_REFUSED`, valid declarations with no active city or no structural change to the
+currently loaded city apply live without pruning profiles, and structural changes to the currently
+loaded city keep the active profile untouched in memory while staging `pending_next_load`
+(`REGION_RELOAD_PENDING_NEXT_LOAD`) for the next city load or return to menu; full package
+re-synthesis and template remounting still run on disable→enable or restart. See the
+[hot-reload matrix](#hot-reload-matrix-t9).
 
 Cache behaviour: the first mount of a given source tree writes package + receipt; an identical
 remount reuses them without rewriting; editing *any* file under the mod changes the source digest
@@ -400,40 +407,37 @@ region=<mod>:<region> slot=<n> …`, `schema4-conflict …`, `schema4-mod-failed
 
 ### Hot-reload matrix (T9)
 
-Schema 4 and legacy `region.toon` declarations are applied at startup and re-applied in-session
+Schema 4 and legacy `region.toon` declarations are applied at startup, re-applied in-session
 when the enabled region-declaring mod set changes (Mods menu enable/disable, `simoder_set_mod_enabled`,
-Refresh;). A Luau script edit publishes a new generation by exact-replacing the owner's
-profiles, which would prune a declared region profile and silently return dimensions to vanilla; a
-reload publication cannot re-stage declarations, so the reload decision stays fail-closed: a mod
-that declares a region is refused **before** scripts are read, `onEnable` runs, catalogs swap or
-any profile changes. The decision is pure
-(`region_reload_decision` in `simoder-d3d9/src/base_bridge/region_reload.rs`: schema-4 `mod.toml`
-or `region.toon` → refuse; anything else → allow) and is enforced at the single Luau reload entry
-(`reload_luau_mod`).
+Refresh), and evaluated through **hybrid live hot-reload** on Luau script/declaration reloads
+(`evaluate_region_hot_reload` in `simoder-d3d9/src/base_bridge/region_reload.rs`, enforced at
+`BaseRuntimeHost::reload_luau_mod` and committed atomically by
+`RegionEnvironmentRegistry::commit_region_reload`).
 
-| Change | Class | Behaviour today | Named refusal / surface | Evidence |
+| Change | Class | Behaviour today | Named status / refusal surface | Evidence |
 | --- | --- | --- | --- | --- |
-| text, locale, icons, script logic, deposit view in a mod **without** a region declaration (e.g. `simoder.ui_gallery`; schema-2/3 `mod.toml` with no `region.toon`) | hot | **Supported**: the new Luau generation is staged, validated and published; previous generation's effects are replaced; the active region is untouched | — | unit + integration tests (`region_reload_decision` allow; `reload_luau_mod` publishes on a non-region script mod); live demonstration pending (in-game MCP offline this session) |
-| any script/text edit in a mod that declares a region (legacy `region.toon` **or** schema-4 `mod.toml`, including a malformed schema-4 manifest or a `region.toon` directory/symlink) | region reload | **Refused fail-closed**: live generation, callbacks and the active/declared region profile stay; nothing is executed or published; no dimension fallback | `REGION_HOT_RELOAD_REFUSED: mod '<id>' declares a region (<legacy region.toon\|schema-4 mod.toml>) - reloading it would replace the owner's profiles and remove the active region profile, so the live generation and region profile are kept; disable and re-enable the mod (or restart the game) to apply region-mod changes (script hot reload of a region-declaring mod stays refused; the literal runtime message ends with a historical internal issue token)` — returned as the reload error and logged as a mod warning `Luau generation rejected: REGION_HOT_RELOAD_REFUSED: …`; the Mods UI status field is not wired for this branch yet (T7) | unit + integration tests (legacy and schema-4 refusal, profile preserved, publish not invoked); live demonstration pending |
-| mounted terrain, EGB, routes, boxes, synthesis | region reload | **Refused** — no region reload path exists; the same guard refuses the reloading mod before staging | same `REGION_HOT_RELOAD_REFUSED` reason (for a region-declaring mod) | guarded by the same decision; region reload itself is out of scope |
-| region declaration, profiles, slot map, baked environments, extents/rasters, schema/role changes | enable/disable | **Applied live**: toggling the mod ON re-reads the declaration, reuses its stored slot/allocation pins, validates/allocates/synthesizes and mounts the package; toggling OFF unregisters declaration-owned profiles and retires the packages while keeping the pins; the launcher template cache is refreshed so Play/Create lists update. Ordinary mod toggles do not re-run the pass. | — | `tests/region_runtime_refresh.rs` (enable, disable, re-enable, Refresh removal, plain toggle no-op); `region_reload_guard.rs`; live demonstration pending |
-| JS/TS script reload of a mod with a region declaration | region reload | JS/TS reload never publishes a Luau reload draft, so it cannot prune region profiles; region declaration changes apply via disable→enable or restart | — | code path (`replace_javascript` / `publish_javascript`); no named refusal needed |
+| text, locale, icons, script logic, deposit view in a mod **without** a region declaration (e.g. `simoder.ui_gallery`; schema-2/3 `mod.toml` with no `region.toon`) | hot | **Supported**: the new Luau generation is staged, validated and published; previous generation's effects are replaced; the active region is untouched | — | unit + integration tests (`region_reload_decision` allow; `reload_luau_mod` publishes on a non-region script mod); live demonstration pending |
+| malformed or invalid region manifest (`region.toon`, schema-4 `mod.toml` / region / city TOML, symlink/reparse point, forbidden container, allocation conflict, or cross-owner environment collision) | fail-closed refusal | **Refused before staging**: live generation, callbacks, active/declared profiles and any existing `pending_next_load` stay untouched; nothing is executed or published; zero fallback to `2048 m` | `REGION_HOT_RELOAD_REFUSED: mod '<id>' (<legacy region.toon\|schema-4 mod.toml>) failed validation: <detail> - live generation and region profiles are kept` — returned as the reload error and logged as `Luau generation rejected: REGION_HOT_RELOAD_REFUSED: …` | unit + integration tests (`region_reload.rs`, `tests/region_reload_guard.rs`) |
+| valid region-mod reload while **no city of this mod is loaded** (menu, region view, or another mod's city) | hybrid live hot-reload | **Applied live**: the reloaded declaration profiles (`declared_custom = true`, preserved aliases/identities) and the new Luau generation publish atomically; declared profiles are never pruned | `RegionReloadStatus::AppliedLive` (queryable via `RegionEnvironmentRegistry::region_reload_status` and Luau `api.engine.getRegionReloadStatus`) | unit + integration tests (`region_reload.rs`, `profile.rs`, `tests/region_reload_guard.rs`) |
+| valid region-mod reload while **its city is loaded — session-safe changes** (scripts, locale, metadata, icons, or profiles of *other* non-loaded cities/regions only) | hybrid live hot-reload | **Applied live**: new Luau generation and updated non-active declarations apply live while the currently loaded city's profile and `ActiveRegionScalars` stay completely intact (zero silent degradation to `2048 m`) | `RegionReloadStatus::AppliedLiveSessionSafe` | unit + integration tests (`reload_state.rs`, `region_reload.rs`, `tests/region_reload_guard.rs`) |
+| valid region-mod reload while **its city is loaded — structural change to the active city** (`widthMeters`/`heightMeters`, `environment_id`, `ecoSide`/`f0Side`/`physicsFace`/`controlRtSide`/`layerVariant`, raster dimensions, `region_environment`, or removal of the active city / declaration file) | deferred (`pending_next_load`) | **Active city preserved + staged for next load**: the currently loaded city's profile and scalars stay untouched in memory, the new Luau generation publishes consistently (or rolls back atomically on script/publish failure), and the updated declaration is staged as `pending_next_load` and promotes automatically on return to menu (`clear_city_scope`), next city load (`adopt_load_dispatch_decision`), or city switch | `REGION_RELOAD_PENDING_NEXT_LOAD: mod='<id>' generation=<n> declaration=<kind> active_city=<city> preserved_side=<m>m changed_fields=[…] …` — emitted as a `Warning` to the diagnostic log and exposed as `RegionReloadStatus::PendingNextLoad` via host registry and Luau `api.engine.getRegionReloadStatus` (promoting to `PromotedOnNextLoad` on transition) | unit + integration tests (`reload_state.rs`, `profile.rs`, `bindings.rs`, `tests/region_reload_guard.rs`) |
+| mounted terrain, EGB, routes, boxes, full package synthesis | enable/disable | **Applied live on toggle**: toggling the mod ON re-reads the declaration, reuses stored slot/allocation pins, validates/allocates/synthesizes and mounts the in-memory package; toggling OFF unregisters declaration-owned profiles, clears staged `pending_next_load`, and retires packages while keeping pins; the launcher template cache refreshes so Play/Create lists update | — | `tests/region_runtime_refresh.rs`, `tests/region_reload_guard.rs`; live demonstration pending |
+| JS/TS script reload of a mod with a region declaration | hot | JS/TS reload never publishes a Luau reload draft, so it cannot prune region profiles; full declaration synthesis changes apply via disable→enable or restart | — | code path (`replace_javascript` / `publish_javascript`) |
 
 Notes:
 
-- Toggling a region mod off/on (disable → enable) is **not** covered by this reload guard: the
-  enable/disable path re-applies or unregisters the declaration directly (it never publishes a
-  Luau reload draft), so it is the supported in-session edit path. The guard covers the
-  script-edit reload path (`win32_ui_sync` → `reload_luau_mod`).
+- Toggling a region mod off/on (disable → enable) runs `refresh_region_declarations_after_mod_change`
+  directly (re-synthesizing packages, templates, and launcher cache). The hybrid live hot-reload
+  planner covers the script/declaration reload path (`win32_ui_sync` → `reload_luau_mod` →
+  `publish_mod_reload`).
 - The region-scoped Mods modal's per-region override (`setRegionModEnabled`) still gates scripts
   and raw resources for that region only; region declarations follow the global enabled set
   (Installed Mods / `state.toon`).
-- Live demonstration of each row is **pending**: the table reflects unit/integration tests plus
-  code inspection, not a live city run. Issue keeps the live acceptance criterion (enable or
-  disable a region mod and use it without a restart).
-- Script hot reload of a region declaration stays refused; a region-declaring mod's script/text
-  edit is applied by disable→enable or a restart. Region reload via reload publication remains
-  out of scope.
+- Live demonstration of each row in-game is **pending**: the table reflects unit/integration tests
+  plus code inspection, not a live city run.
+- Re-synthesizing mounted DBPF terrain/EGB/route/box payloads still uses disable→enable or a
+  restart; live hot-reload updates scripts, session-safe profiles, and stages active-city
+  structural profile updates cleanly for the next city load without silent dimension fallback.
 
 ## Save compatibility
 
@@ -530,10 +534,11 @@ behaviour (no map metadata; city-list position zero). The icon footprint uses th
 width fraction `city.widthMeters / region.widthMeters`, height fraction
 `city.heightMeters / region.heightMeters` — and is written to the declaration JSON as
 `mapGeometry.cities[].icon`; the same footprint scales the launcher region-map city marker to
-`round(mTargetWidth * widthFraction)` x `round(mTargetHeight * heightFraction)` above the vanilla
-0.125 footprint (an 8 km city in an 8 km region = 1000x562, in 16 km = 500x281, in 32 km =
-250x141; a marker at or below 0.125 on both axes or with a zero footprint on either axis keeps
-the retail 100x64 marker; a region-filling city aligns with the map frame; partial markers stay
+`round(mTargetWidth * widthFraction)` x `round(mTargetHeight * heightFraction)` for every positive
+footprint (an 8 km city in an 8 km region = 1000x562, in 16 km = 500x281, in 32 km = 250x141; a
+4 km city in a 16 km region = 250x141 and in a 32 km region = 125x70; a 2 km city in a 32 km
+region = 63x35; a marker with a zero footprint on either axis keeps the retail 100x64 marker; a
+region-filling city aligns with the map frame; partial markers stay
 on the retail plate anchor; see
 [Icon scaling](../formats/region-mods.md#region-map-geometry-and-icons-map)). Retail templates
 are not resized. The retail
@@ -836,10 +841,15 @@ regionGroup = "greatWorkConnected"   # "greatWorkConnected" | "all" | "none"
   Mods without roads keep the donor corridor bytes. Every synthesized city state carries one
   CityBox per region city (allocated uid in the `0x29BFE583` bin) so the region view lists every
   city; an authored `city.egb` is not a mod input (any `*.egb` is rejected with `disallowed-egb`).
-- **Native region-view box/cut:** the stock 2 km selected-city box and hard terrain cut at city
-  borders remain native plot-footprint behaviour; Schema 4 plot anchors (R5), per-city anchor `z`
-  (MetaData `map.cities[].z`) and region-spaced city-state `DATA_VIEW` (R6c) are parity changes
-  and do not show those native behaviours fixed.
+- **Native region-view box/cut:** the region-view plot border/hover/pick box is built by the
+  native `SC::cToolRegion::CreateRegionUnitBorderEffects` from the region EcoGame's retail 2 km
+  `PlayArea` transformed by the city's plot anchor. Schema 4 now carries each city's real
+  footprint on the `0x8C9C3F0F` anchor as a uniform scale (`2 km` 1.0 with no scale flag, `4 km`
+  2.0, `8 km` 4.0, `32 km` 16.0), so the drawn/clickable plot follows the city extent; 2 km
+  anchors stay byte-identical to retail. The hard terrain cut at city borders remains native
+  behaviour; per-city anchor `z` (MetaData `map.cities[].z`) and region-spaced city-state
+  `DATA_VIEW` (R6c) are separate parity changes. Live confirmation of the region-view plot sizes
+  on a rebuilt DLL is still required.
 - Region-map geometry/icons: authored `[map]` positions/boxes are implemented and emitted
   (declaration `map`/`boxes`/`greatWorks` in the launcher's claim-map units: canonical metres up
   to 16 km, `16384 / regionExtent` downscale above; canonical `mapGeometry` + city-list `Vector2`

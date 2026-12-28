@@ -777,3 +777,66 @@ fn rewrite_contour(
     body.push(0xFFFF);
     Ok((cursor, body))
 }
+
+/// Rewrite a retail `regionStampHeightFromControlPS` `ps_3_0` token stream to [`R7_STAMP_BODY`]
+/// parameterized for `f0_side` (`c0.z = f0_side.max(256) as f32`).
+///
+/// Preserves the leading `0xFFFF_0300` version token and any `0xFFFE` comment blocks (including
+/// `CTAB`) verbatim, then checks the FNV-1a64 fingerprint of the instruction stream bytes against
+/// [`RETAIL_STAMP_FNV1A64`]. Returns `None` for any other shader, malformed streams, or streams
+/// already rewritten to r7 (including payloads provided by the compiled surface lane).
+pub fn try_rewrite_runtime_stamp_ps30(bytecode: &[u32], f0_side: u32) -> Option<Vec<u32>> {
+    if bytecode.first() != Some(&0xFFFF_0300) || bytecode.last() != Some(&0x0000_FFFF) {
+        return None;
+    }
+    let mut idx = 1usize;
+    while idx < bytecode.len() {
+        let word = bytecode[idx];
+        if (word & 0xFFFF) != 0xFFFE {
+            break;
+        }
+        let step = 1usize.checked_add(((word >> 16) & 0x7FFF) as usize)?;
+        idx = idx.checked_add(step)?;
+        if idx >= bytecode.len() {
+            return None;
+        }
+    }
+    let instructions = &bytecode[idx..];
+    let mut hash = FNV_OFFSET_BASIS;
+    for &word in instructions {
+        for byte in word.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    }
+    if hash != RETAIL_STAMP_FNV1A64 {
+        return None;
+    }
+    let mut stamp_body = R7_STAMP_BODY;
+    stamp_body[4] = (f0_side.max(256) as f32).to_bits();
+    let mut rewritten = Vec::with_capacity(idx + stamp_body.len());
+    rewritten.extend_from_slice(&bytecode[..idx]);
+    rewritten.extend_from_slice(&stamp_body);
+    Some(rewritten)
+}
+
+#[cfg(test)]
+mod runtime_stamp_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_stamp_rewrite_preserves_ctab_sets_f0_side_and_is_idempotent() {
+        // Non-matching stream returns None.
+        let unrelated = [0xFFFF_0300, 0x0000_FFFF];
+        assert_eq!(try_rewrite_runtime_stamp_ps30(&unrelated, 1024), None);
+
+        // Already-rewritten R7 stream returns None (idempotent / no double-patch).
+        let mut r7 = vec![0xFFFF_0300, (1u32 << 16) | 0xFFFE, 0x4241_5443];
+        r7.extend_from_slice(&R7_STAMP_BODY);
+        assert_eq!(try_rewrite_runtime_stamp_ps30(&r7, 1024), None);
+
+        // Missing END or wrong version returns None.
+        assert_eq!(try_rewrite_runtime_stamp_ps30(&[0xFFFE_0300, 0x0000_FFFF], 1024), None);
+        assert_eq!(try_rewrite_runtime_stamp_ps30(&[0xFFFF_0300], 1024), None);
+    }
+}

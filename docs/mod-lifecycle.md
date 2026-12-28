@@ -137,16 +137,25 @@ exports and game flags together. Initializers can call
 `api.windows.wasOpenBeforeReload(id)` to republish an open window under the same ID.
 Syntax, initialization and publication errors retain the previous generation.
 
-**Region-declaring mods are not hot-reloaded.** A mod whose root declares a region (legacy
-`region.toon` or Schema 4 `mod.toml`) is refused at the Luau reload entry before any staging,
-script execution or profile replacement, with the named reason `REGION_HOT_RELOAD_REFUSED`; the
-live generation and the active/declared region profile stay in place and no dimensions fall back
-to vanilla. A script/text edit is still refused because a reload publication cannot re-stage
-declarations. Enabling or disabling a region-declaring mod in the Mods menu (or via MCP
-`simoder_set_mod_enabled`) re-applies or unloads its declaration immediately without a restart —
-profiles, declared templates/packages and the launcher's template cache — and disable→enable is the
-supported in-session way to apply an edited region tree. Non-region script/UI/prop mods keep the
-hot classes above. The full matrix (hot / region / enable-disable / restart) is in the
+**Region-declaring mods use hybrid live hot-reload.** When a mod declaring a region (legacy
+`region.toon` or Schema 4 `mod.toml`) reloads at the Luau reload entry, its declaration is re-read
+and strictly validated **before** staging or script execution:
+- Malformed or invalid declarations fail closed with `REGION_HOT_RELOAD_REFUSED`, keeping the
+  previous generation and live profiles untouched.
+- When no city of the mod is loaded (menu/region view), or when only session-safe changes occurred
+  (scripts, locale, metadata, icons, or non-loaded sibling cities), the new Luau generation and
+  updated profiles publish live without pruning or degrading the active city profile to `2048 m`.
+- When a structural parameter of the currently loaded city changed (`widthMeters`/`heightMeters`,
+  `environment_id`, secondary/raster dimensions, `region_environment`, or removal of the active
+  city / declaration file), the active city stays untouched in memory, the updated declaration is
+  staged as `pending_next_load` (promoted automatically on return to menu or next city load), and
+  a structured `REGION_RELOAD_PENDING_NEXT_LOAD` warning plus queryable `RegionReloadStatus`
+  (`api.engine.getRegionReloadStatus`) is emitted.
+
+Enabling or disabling a region-declaring mod in the Mods menu (or via MCP
+`simoder_set_mod_enabled`) re-applies or unloads its full synthesized declaration immediately
+without a restart — profiles, declared templates/packages, and the launcher's template cache.
+Non-region script/UI/prop mods keep the standard hot classes above. The full matrix is in the
 [region authoring guide](guides/region-authoring.md#hot-reload-matrix-t9).
 
 Place display PNGs under `ui/images/` and TOON documents under `data/` or

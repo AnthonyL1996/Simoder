@@ -5,57 +5,34 @@
 use super::*;
 
 /// The `EcoGameBounds` stub must match the reviewed byte image: one `pushfd`/`push eax` instance
-/// gate that first publishes the instance environment as the city context
-/// (`mov [city_environment], eax` / `mov byte [known], 1`) and then checks `custom_active`, the
-/// profile-id high half zero, and `[esi+0x3D4]` against the profile low half; a custom branch that
-/// pops the gate, writes the six-float `PlayArea` mirror and the stolen `[esi+434h]` store, then
-/// jumps to the shared `add esp, 0Ch`; and a vanilla branch that replays the 11 stolen retail
-/// bytes. Every jump is `rel32`; both paths are stack-neutral.
+/// gate that writes `[esi+0x3D4]` to `instance_observed_environment`, calls
+/// `state_environment_adopter`, and checks `instance_accepted`; a custom branch that pops the gate,
+/// writes the six-float `PlayArea` mirror and the stolen `[esi+434h]` store, then jumps to the
+/// shared `add esp, 0Ch`; and a vanilla branch that replays the 11 stolen retail bytes. Every jump
+/// is `rel32`; both paths are stack-neutral.
 #[test]
 fn ecogame_bounds_stub_matches_the_exact_expected_byte_image() {
     const BOUNDS: u32 = 0x1122_3344;
     /// Byte offset of the vanilla replay branch and of the shared retail cleanup.
-    const VANILLA: usize = 166;
-    const COMMON: usize = 186;
-    /// Byte offset where the alternate-environment compare hands off to the custom branch.
-    const MATCHED: usize = 91;
+    const VANILLA: usize = 109;
+    const COMMON: usize = 129;
 
     let mut code = Vec::new();
     emit_ecogame_bounds_stub(&mut code, BOUNDS, GATE);
 
     let mut expected = vec![0x9C, 0x50, 0x8B, 0x86, 0xD4, 0x03, 0x00, 0x00, 0xA3];
-    expected.extend_from_slice(&GATE.city_environment.to_le_bytes());
-    expected.extend_from_slice(&[0xC6, 0x05]);
-    expected.extend_from_slice(&GATE.city_environment_known.to_le_bytes());
-    expected.push(0x01);
+    expected.extend_from_slice(&GATE.instance_observed_environment.to_le_bytes());
     // pushad ; call dword ptr [state_environment_adopter] ; popad
     expected.push(0x60);
     expected.extend_from_slice(&[0xFF, 0x15]);
     expected.extend_from_slice(&GATE.state_environment_adopter.to_le_bytes());
     expected.push(0x61);
+    // cmp byte ptr [instance_accepted], 0 ; je vanilla
     expected.extend_from_slice(&[0x80, 0x3D]);
-    expected.extend_from_slice(&GATE.custom_active.to_le_bytes());
+    expected.extend_from_slice(&GATE.instance_accepted.to_le_bytes());
     expected.push(0x00);
     expected.extend_from_slice(&[0x0F, 0x84]);
-    expected.extend_from_slice(&((VANILLA as i32) - 41).to_le_bytes()); // je vanilla
-    expected.extend_from_slice(&[0x83, 0x3D]);
-    expected.extend_from_slice(&GATE.environment.wrapping_add(4).to_le_bytes());
-    expected.push(0x00);
-    expected.extend_from_slice(&[0x0F, 0x85]);
-    expected.extend_from_slice(&((VANILLA as i32) - 54).to_le_bytes()); // jne vanilla
-    expected.extend_from_slice(&[0x3B, 0x05]);
-    expected.extend_from_slice(&GATE.environment.to_le_bytes());
-    expected.extend_from_slice(&[0x0F, 0x84]);
-    expected.extend_from_slice(&((MATCHED as i32) - 66).to_le_bytes()); // je matched
-    expected.extend_from_slice(&[0x83, 0x3D]);
-    expected.extend_from_slice(&GATE.alternate_environment.wrapping_add(4).to_le_bytes());
-    expected.push(0x00);
-    expected.extend_from_slice(&[0x0F, 0x85]);
-    expected.extend_from_slice(&((VANILLA as i32) - 79).to_le_bytes()); // jne vanilla
-    expected.extend_from_slice(&[0x3B, 0x05]);
-    expected.extend_from_slice(&GATE.alternate_environment.to_le_bytes());
-    expected.extend_from_slice(&[0x0F, 0x85]);
-    expected.extend_from_slice(&((VANILLA as i32) - 91).to_le_bytes()); // jne vanilla
+    expected.extend_from_slice(&((VANILLA as i32) - 34).to_le_bytes()); // je vanilla
     expected.extend_from_slice(&[0x58, 0x9D, 0x50, 0x51, 0xB9]);
     expected.extend_from_slice(&BOUNDS.to_le_bytes());
     expected.extend_from_slice(&[
@@ -65,14 +42,14 @@ fn ecogame_bounds_stub_matches_the_exact_expected_byte_image() {
         0x86, 0x2C, 0x04, 0x00, 0x00, 0x8B, 0x41, 0x14, 0x89, 0x86, 0x30, 0x04, 0x00, 0x00, 0x59,
         0x58, 0xE9,
     ]);
-    expected.extend_from_slice(&((COMMON as i32) - 166).to_le_bytes()); // jmp common
+    expected.extend_from_slice(&((COMMON as i32) - 109).to_le_bytes()); // jmp common
     expected.extend_from_slice(&[0x58, 0x9D]);
     expected.extend_from_slice(&replay_log_call(GATE.instance_reject_log));
     expected.extend_from_slice(&[
         0xD9, 0x07, 0xD9, 0x9E, 0x34, 0x04, 0x00, 0x00, 0x83, 0xC4, 0x0C,
     ]);
     assert_eq!(code, expected, "bounds stub byte image");
-    assert_eq!(code.len(), 189);
+    assert_eq!(code.len(), 132);
     // One `pushfd` for the gate and one for the replay logger call; each branch pops its own gate
     // pair exactly once and the logger restores its own.
     assert_eq!(code.iter().filter(|&&b| b == 0x9C).count(), 2);
@@ -81,10 +58,10 @@ fn ecogame_bounds_stub_matches_the_exact_expected_byte_image() {
     assert_eq!(code[COMMON], 0x83);
 }
 
-/// The profile payload is read only on the custom branch: the instance gate publishes the city
-/// context first, then checks `custom_active`, the profile-id high half, and `[esi+0x3D4]` against
-/// the profile environment; the vanilla replay is the untouched retail window and never references
-/// the scalar block.
+/// The profile payload is read only on the custom branch: the instance gate writes the observed
+/// environment into `instance_observed_environment` (never global `city_environment`), calls the
+/// adopter, and checks `instance_accepted`; the vanilla replay is the untouched retail window and
+/// never references the scalar block.
 #[test]
 fn ecogame_bounds_stub_publishes_the_city_context_and_gates_the_write() {
     const BOUNDS: u32 = 0x1122_3344;
@@ -92,38 +69,34 @@ fn ecogame_bounds_stub_publishes_the_city_context_and_gates_the_write() {
     let mut code = Vec::new();
     emit_ecogame_bounds_stub(&mut code, BOUNDS, GATE);
 
-    // The gate publishes the instance environment before any profile check, so the process-wide
-    // sites see the context of every `cEcoGame::InitGame`, including vanilla loads.
     assert_eq!(&code[..2], &[0x9C, 0x50]);
     assert_eq!(&code[2..8], &[0x8B, 0x86, 0xD4, 0x03, 0x00, 0x00]);
     assert_eq!(code[8], 0xA3);
-    assert_eq!(&code[9..13], &GATE.city_environment.to_le_bytes());
-    assert_eq!(&code[13..15], &[0xC6, 0x05]);
-    assert_eq!(&code[15..19], &GATE.city_environment_known.to_le_bytes());
-    assert_eq!(code[19], 0x01);
-    // Profile id must fit the 32-bit EGB environment field (high half zero) ...
-    let mut high_half = vec![0x83, 0x3D];
-    high_half.extend_from_slice(&GATE.environment.wrapping_add(4).to_le_bytes());
-    high_half.push(0x00);
-    assert!(
-        code.windows(high_half.len())
-            .any(|window| window == high_half),
-        "gate must compare the profile-id high half to zero"
+    assert_eq!(
+        &code[9..13],
+        &GATE.instance_observed_environment.to_le_bytes()
     );
-    // ... and the instance environment is compared with the profile id low half.
     assert!(
-        code.windows(6)
-            .any(|window| window == [0x8B, 0x86, 0xD4, 0x03, 0x00, 0x00]),
-        "gate must read [esi+3D4h]"
+        !code
+            .windows(4)
+            .any(|window| window == GATE.city_environment.to_le_bytes()),
+        "instance gate must not write global city_environment directly"
     );
-    let mut compare = vec![0x3B, 0x05];
-    compare.extend_from_slice(&GATE.environment.to_le_bytes());
     assert!(
-        code.windows(compare.len()).any(|window| window == compare),
-        "gate must compare [esi+3D4h] with the profile environment"
+        !code
+            .windows(4)
+            .any(|window| window == GATE.city_environment_known.to_le_bytes()),
+        "instance gate must not write global city_environment_known directly"
     );
+    assert_eq!(code[13], 0x60);
+    assert_eq!(&code[14..16], &[0xFF, 0x15]);
+    assert_eq!(&code[16..20], &GATE.state_environment_adopter.to_le_bytes());
+    assert_eq!(code[20], 0x61);
+    assert_eq!(&code[21..23], &[0x80, 0x3D]);
+    assert_eq!(&code[23..27], &GATE.instance_accepted.to_le_bytes());
+    assert_eq!(code[27], 0x00);
 
-    let vanilla = 41 + i32::from_le_bytes([code[37], code[38], code[39], code[40]]) as usize;
+    let vanilla = 34 + i32::from_le_bytes([code[30], code[31], code[32], code[33]]) as usize;
     let mut replay = vec![0x58, 0x9D];
     replay.extend_from_slice(&replay_log_call(GATE.instance_reject_log));
     replay.extend_from_slice(&[

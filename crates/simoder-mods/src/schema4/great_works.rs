@@ -29,7 +29,8 @@
 //!   [`super::RegionMapCity`]) and may not overlap another Great Work (touching edges are allowed);
 //! * the `id` must be a safe identifier, unique among Great Works and disjoint from city names;
 //!   the `name` must be non-empty and within the shared field-length bound;
-//! * at most one Great Work slot per city (`count <= city count`);
+//! * distinct non-overlapping footprints within the region and outside every city;
+//! * default-binding site uids that fit the EGB site bin (no artificial per-city slot cap);
 //! * the default-binding site uids (`REGION_VIEW_BOX_UID_BASE + city count + index`) must fit the
 //!   EGB site bin (`1..=i32::MAX`); global collision-freedom with city and slot uids of every
 //!   region is enforced by the allocator and validated again by `SynthesisBinding`.
@@ -116,8 +117,8 @@ pub(super) type CityFootprint = (String, f64, f64, f64, f64);
 ///
 /// Returns [`Schema4Error`] for a malformed entry (non-finite coordinate or footprint, empty or
 /// unsafe id/name), an oversized or out-of-region footprint, a footprint overlapping a city or
-/// another Great Work, a duplicate/colliding id, more slots than cities, or default-binding site
-/// uids that do not fit the EGB site bin.
+/// another Great Work, a duplicate/colliding id, or default-binding site uids that do not fit
+/// the EGB site bin.
 pub(super) fn validate_great_works(
     location: &str,
     raw: &[RawGreatWork],
@@ -127,17 +128,6 @@ pub(super) fn validate_great_works(
     city_boxes: &[CityFootprint],
 ) -> Result<Vec<RegionMapGreatWork>, Schema4Error> {
     const EPSILON: f64 = 1e-6;
-    if raw.len() > city_count {
-        return Err(Schema4Error::new(
-            RuleId::InvalidGreatWork,
-            format!("{location}:map.greatWorks"),
-            format!(
-                "a region may declare at most one Great Work slot per city ({} slots for {} cities)",
-                raw.len(),
-                city_count
-            ),
-        ));
-    }
     let region_w = f64::from(region_width);
     let region_h = f64::from(region_height);
     let city_names: BTreeSet<&str> = city_boxes.iter().map(|(name, ..)| name.as_str()).collect();

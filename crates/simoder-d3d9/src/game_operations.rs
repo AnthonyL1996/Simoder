@@ -14,6 +14,12 @@ use simoder_formats::symbol_dictionary::find_resource_by_tgi;
 use crate::automation_scope::{AutomationScope, Scope};
 use crate::game_operation_state::{OperationId, parse_capture_id};
 
+pub(crate) mod interaction;
+use interaction::{
+    INTERACTION_OPERATIONS, InteractionOperation, InteractionSeam, MISSING_INTERACTION_SEAM,
+    WorldPoint, WorldRoadDrawType, WorldZoneType, deserialize_steps, installed_interaction_seam,
+};
+
 pub(crate) const ROUTER: &str = include_str!("game_operation_router.js");
 /// Default maximum UTF-8 request bytes accepted by one game operation (`64 KiB`).
 pub(crate) const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -109,6 +115,9 @@ const REGION_VALIDATE: &str = "region-validate";
 /// scope, or an authorization permit.
 const REGION_METADATA: &str = "region-metadata";
 
+/// Thin host RPC for general region reload / upgrade (status, dry-run, apply, full-reset; #191).
+const REGION_UPGRADE: &str = "region-upgrade";
+
 /// Read-only Simoder-side per-mod settings snapshot; answered without a game router call, a sandbox
 /// scope, or an authorization permit.
 const MOD_SETTINGS_GET: &str = "mod-settings-get";
@@ -125,6 +134,7 @@ const ROUTED: &[&str] = &[
     REGION_RUNTIME,
     REGION_VALIDATE,
     REGION_METADATA,
+    REGION_UPGRADE,
     MOD_SETTINGS_GET,
     "regions",
     "region-details",
@@ -200,10 +210,14 @@ impl OperationReadiness {
 /// Build the complete per-operation readiness catalogue for this host instance.
 ///
 /// The list is exhaustive over the negotiated operation names, so a client can report an
-/// unpublished tool's concrete reason instead of inferring it from an absent route.
+/// unpublished tool's concrete reason instead of inferring it from an absent route. Interaction
+/// operations are ready only when the installed seam is qualified for them and a Sandbox scope is
+/// configured; a seam that cannot perform an operation leaves it at `missing-interaction-seam`,
+/// and a qualified seam without a configured scope reports `sandbox-unconfigured`.
 pub(crate) fn operation_readiness(
     sandbox_configured: bool,
     capture_ready: bool,
+    interaction: &[InteractionOperation],
 ) -> Vec<OperationReadiness> {
     let mut catalogue = Vec::new();
     let mut push = |operation: &'static str, unavailable: Option<&'static str>| {
@@ -235,6 +249,16 @@ pub(crate) fn operation_readiness(
             continue;
         }
         push(operation, Some(MISSING_EXECUTION_SCOPE_REASON));
+    }
+    for operation in INTERACTION_OPERATIONS {
+        let unavailable = if !interaction.contains(&operation) {
+            Some(MISSING_INTERACTION_SEAM)
+        } else if !sandbox_configured {
+            Some(SANDBOX_UNCONFIGURED)
+        } else {
+            None
+        };
+        push(operation.name(), unavailable);
     }
     catalogue
 }
@@ -268,6 +292,33 @@ struct RegionMetadataRequest {
     _operation: String,
     #[serde(default)]
     template: Option<String>,
+}
+
+/// Strict request for the `region-upgrade` host RPC (`#191`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RegionUpgradeRequest {
+    #[serde(rename = "op")]
+    _operation: String,
+    action: String,
+    #[serde(default = "default_upgrade_phase")]
+    phase: String,
+    #[serde(default)]
+    save_region_id: Option<u32>,
+    #[serde(default)]
+    mod_id: Option<String>,
+    #[serde(default)]
+    region_name: Option<String>,
+    #[serde(default)]
+    apply_deposit_masks: Option<bool>,
+    #[serde(default)]
+    confirm_full_reset: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn default_upgrade_phase() -> String {
+    "unknown".to_owned()
 }
 
 /// Strict request for the read-only `mod-settings-get` snapshot.
@@ -460,6 +511,63 @@ pub(crate) enum ScopedOperation {
         deselect: bool,
         road_draw_type: Option<u8>,
     },
+    /// Typed road-segment request in world coordinates.
+    ///
+    /// Admission validates the Sandbox scope, finite world points and bounded step count before the
+    /// installed interaction seam is consulted; see [`interaction`].
+    BuildRoad {
+        tool_id: Option<NonZeroU32>,
+        draw_type: WorldRoadDrawType,
+        start: WorldPoint,
+        end: WorldPoint,
+        #[serde(deserialize_with = "deserialize_steps")]
+        steps: u16,
+    },
+    /// Typed zoning request over a world-space rectangle.
+    ///
+    /// Admission validates the Sandbox scope, finite world points and bounded step count before the
+    /// installed interaction seam is consulted.
+    AssignZone {
+        zone_type: WorldZoneType,
+        tool_id: Option<NonZeroU32>,
+        start: WorldPoint,
+        end: WorldPoint,
+        #[serde(deserialize_with = "deserialize_steps")]
+        steps: u16,
+    },
+    /// Typed building-placement request at one world position.
+    ///
+    /// Admission validates the positive tool identity, finite world position and bounded rotation
+    /// steps before the installed interaction seam is consulted.
+    PlaceBuilding {
+        tool_id: NonZeroU32,
+        position: WorldPoint,
+        rotate_steps: Option<i32>,
+    },
+    /// Typed click gesture bound to a renderer-issued frame identity.
+    ///
+    /// Admission requires a canonical capture receipt that is fresh for the caller's owner/session
+    /// and current window geometry, plus normalized `0..=1` coordinates.
+    Click {
+        #[serde(rename = "captureId", deserialize_with = "deserialize_capture_id")]
+        capture_id: u64,
+        x: f64,
+        y: f64,
+    },
+    /// Typed drag gesture bound to a renderer-issued frame identity.
+    ///
+    /// Admission requires a canonical, fresh capture receipt, normalized `0..=1` start/end
+    /// coordinates and a bounded step count.
+    Drag {
+        #[serde(rename = "captureId", deserialize_with = "deserialize_capture_id")]
+        capture_id: u64,
+        start_x: f64,
+        start_y: f64,
+        end_x: f64,
+        end_y: f64,
+        #[serde(deserialize_with = "deserialize_steps")]
+        steps: u16,
+    },
     OperationStatus {
         #[serde(rename = "operationId", deserialize_with = "parse_operation_id")]
         operation_id: OperationId,
@@ -613,17 +721,18 @@ impl ScopedOperation {
 
     /// Return whether the action requires a configured city before it can dispatch.
     pub(crate) fn requires_sandbox(&self) -> bool {
-        matches!(
-            self,
-            Self::LoadCity { .. }
-                | Self::CreateSandboxRegion { .. }
-                | Self::ClaimCity { .. }
-                | Self::SaveCity {}
-                | Self::ReturnToMenu {}
-                | Self::CloseGame {}
-                | Self::MoveCamera { .. }
-                | Self::SelectTool { .. }
-        )
+        self.is_interaction()
+            || matches!(
+                self,
+                Self::LoadCity { .. }
+                    | Self::CreateSandboxRegion { .. }
+                    | Self::ClaimCity { .. }
+                    | Self::SaveCity {}
+                    | Self::ReturnToMenu {}
+                    | Self::CloseGame {}
+                    | Self::MoveCamera { .. }
+                    | Self::SelectTool { .. }
+            )
     }
 
     /// Whether this operation is an exit/save action that a consent-admitted active city may
@@ -666,8 +775,9 @@ impl ScopedOperation {
 
     /// Return the locally scoped router packet. Status inspection has no game-side packet.
     ///
-    /// An admitted operation that this build cannot perform is reported as
-    /// [`PacketRefusal::Unavailable`] with a concrete reason, never as an approximate dispatch.
+    /// Typed world/gesture interaction operations are never router packets: they are admitted by
+    /// [`Self::interaction_request`] and applied by the installed interaction seam on the owning
+    /// thread, so this builder refuses them instead of approximating a dispatch through EAWebKit.
     pub(crate) fn router_packet(
         &self,
         scope: Option<Scope>,
@@ -773,6 +883,13 @@ impl ScopedOperation {
                 };
                 Ok(Some(packet.to_string().into()))
             }
+            Self::BuildRoad { .. }
+            | Self::AssignZone { .. }
+            | Self::PlaceBuilding { .. }
+            | Self::Click { .. }
+            | Self::Drag { .. } => Err(PacketRefusal::Denied(
+                "World and gesture operations are dispatched through the host interaction seam, not the EAWebKit router",
+            )),
             Self::CreateSandboxRegion {
                 template_id,
                 region_name,
@@ -997,6 +1114,26 @@ fn dispatch_with_limits(
     evaluate: impl FnOnce(&'static str, &str, u32) -> Result<String, String>,
     bounds: GameOperationLimits,
 ) -> Result<String, DispatchError> {
+    dispatch_with_seam(
+        request,
+        timeout_ms,
+        sandbox_configured,
+        evaluate,
+        bounds,
+        installed_interaction_seam(),
+    )
+}
+
+/// Dispatch against an explicit interaction seam (production passes the installed seam; tests pass
+/// a test-qualified stub to prove readiness and route publication without claiming a real seam).
+fn dispatch_with_seam(
+    request: &[u8],
+    timeout_ms: u32,
+    sandbox_configured: bool,
+    evaluate: impl FnOnce(&'static str, &str, u32) -> Result<String, String>,
+    bounds: GameOperationLimits,
+    interaction: &dyn InteractionSeam,
+) -> Result<String, DispatchError> {
     if request.is_empty() || timeout_ms == 0 {
         return Err(DispatchError::Invalid);
     }
@@ -1015,22 +1152,17 @@ fn dispatch_with_limits(
         .ok_or(DispatchError::Invalid)?;
     if op == "capabilities" && requested_fields == 1 {
         let capture_ready = renderer_observed();
+        let interaction_ready = interaction.operations();
         let routes: Vec<&str> = ROUTED
             .iter()
             .copied()
             .chain(capture_ready.then_some(CAPTURE_FRAME))
             .collect();
-        let authorized = AUTHORIZED_ROUTES
-            .iter()
-            .copied()
-            .chain(
-                sandbox_configured
-                    .then_some(SANDBOX_ROUTES)
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            )
-            .collect::<Vec<_>>();
+        let mut authorized: Vec<&str> = AUTHORIZED_ROUTES.to_vec();
+        if sandbox_configured {
+            authorized.extend_from_slice(SANDBOX_ROUTES);
+            authorized.extend(interaction_ready.iter().map(|operation| operation.name()));
+        }
         let missing_scope = MISSING_SCOPE
             .iter()
             .copied()
@@ -1041,7 +1173,7 @@ fn dispatch_with_limits(
             "result": {
                 "contractVersion": CONTRACT_VERSION,
                 "moduleLifecycleAbi": 2,
-                "operations": operation_readiness(sandbox_configured, capture_ready)
+                "operations": operation_readiness(sandbox_configured, capture_ready, interaction_ready)
                     .into_iter()
                     .map(OperationReadiness::to_json)
                     .collect::<Vec<Value>>(),
@@ -1110,6 +1242,22 @@ fn dispatch_with_limits(
         }
         let snapshot =
             crate::region_engine::mcp_introspection::region_metadata_snapshot(template.as_deref());
+        return Ok(json!({"ok": true, "result": snapshot}).to_string());
+    }
+    if op == REGION_UPGRADE {
+        let req: RegionUpgradeRequest =
+            serde_json::from_value(packet).map_err(|_| DispatchError::Invalid)?;
+        let snapshot = crate::region_engine::region_upgrade_host::handle_region_upgrade(
+            &req.action,
+            &req.phase,
+            req.save_region_id,
+            req.mod_id.as_deref(),
+            req.region_name.as_deref(),
+            req.apply_deposit_masks,
+            req.confirm_full_reset,
+            req.reason.as_deref(),
+        )
+        .map_err(DispatchError::Executor)?;
         return Ok(json!({"ok": true, "result": snapshot}).to_string());
     }
     if op == MOD_SETTINGS_GET {
@@ -1227,29 +1375,39 @@ fn capture_frame(_timeout_ms: u32) -> Option<String> {
 /// `contract` is the negotiated operation-contract version the client must understand. `advertised`
 /// is exactly what the `capabilities` reply exposes: the routed observations, the
 /// always-authorized routes, the sandbox mutations while a local sandbox scope is configured, and
-/// `capture-frame` once the renderer has observed a frame. `blocked-*` names the operations the host
-/// refuses, so a live log proves both what the MCP can see and what it must not expect. `sandbox`
-/// reports the effective scope with its kind and origin (`configured(env)`, `configured(config)`,
-/// `class(config)` or `unconfigured`) so a live probe shows which declaration armed the mutation
-/// routes and whether it pins one city or admits the Sandbox class.
+/// `capture-frame` once the renderer has observed a frame. Interaction routes are advertised only
+/// when a Sandbox scope is configured and the installed seam is qualified for that operation;
+/// `blocked-missing-interaction-seam` names the rest. `blocked-missing-scope` names operations the
+/// host refuses for lack of an execution-time scope, so a live log proves both what the MCP can
+/// see and what it must not expect. `sandbox` reports the effective scope with its kind and origin
+/// (`configured(env)`, `configured(config)`, `class(config)` or `unconfigured`) so a live probe
+/// shows which declaration armed the mutation routes and whether it pins one city or admits the
+/// Sandbox class.
 pub(crate) fn route_catalogue_probe(
     scope: Option<&AutomationScope>,
     capture_ready: bool,
+    interaction: &[InteractionOperation],
 ) -> String {
     let mut advertised: Vec<&str> = ROUTED.to_vec();
     advertised.extend_from_slice(AUTHORIZED_ROUTES);
     if scope.is_some() {
         advertised.extend_from_slice(SANDBOX_ROUTES);
+        advertised.extend(interaction.iter().map(|operation| operation.name()));
     }
     if capture_ready {
         advertised.push(CAPTURE_FRAME);
     }
+    let blocked_interaction = INTERACTION_OPERATIONS
+        .iter()
+        .filter(|operation| !interaction.contains(operation))
+        .map(|operation| operation.name())
+        .collect::<Vec<_>>();
     let sandbox = scope.map_or_else(
         || "unconfigured".to_owned(),
         |scope| format!("{}({})", scope.scope.describe(), scope.source.as_str()),
     );
     format!(
-        "contract={} advertised=[{}] sandbox={} capture-frame={} blocked-missing-scope=[{}]",
+        "contract={} advertised=[{}] sandbox={} capture-frame={} blocked-missing-scope=[{}] blocked-missing-interaction-seam=[{}]",
         CONTRACT_VERSION,
         advertised.join(","),
         sandbox,
@@ -1259,6 +1417,7 @@ pub(crate) fn route_catalogue_probe(
             "after-renderer"
         },
         MISSING_SCOPE.join(","),
+        blocked_interaction.join(","),
     )
 }
 
@@ -1266,8 +1425,14 @@ pub(crate) fn route_catalogue_probe(
 #[cfg(all(windows, not(test)))]
 pub(crate) fn startup_route_catalogue() -> String {
     let scope = crate::automation_scope::effective();
-    route_catalogue_probe(scope.as_ref(), renderer_observed())
+    route_catalogue_probe(
+        scope.as_ref(),
+        renderer_observed(),
+        installed_interaction_seam().operations(),
+    )
 }
 
+#[cfg(test)]
+mod interaction_tests;
 #[cfg(test)]
 mod tests;

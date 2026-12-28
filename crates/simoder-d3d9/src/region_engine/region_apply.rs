@@ -17,6 +17,7 @@ use thiserror::Error;
 
 use super::profile::{CityDimensionProfile, RasterResolutions, RegionEnvironmentRegistry};
 use super::region_slots::{RegionSlotError, RegionSlotMap, SlotOutcome};
+use super::reload_state::DeclaredCityIdentity;
 
 /// Region declaration that is now registered and holds its persistent slot.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,9 +123,18 @@ pub fn apply_region(
         // Schema 4 `2 km` class whose derived dimensions equal retail: the instance gate must
         // accept its environment and the city scope must publish it, or the authored state is read
         // under the retail replay path and the load fails (`SC_CITY_LOAD_FAILED_ERROR 102`).
-        if let Err(reason) =
-            registry.register_declared_city_profile(owner, city.environment(), city.profile())
-        {
+        let identity = DeclaredCityIdentity {
+            region_id: declaration.region_id().to_string(),
+            city_id: city.box_id().to_string(),
+            raster_class: None,
+            declared_rasters: city.declared_rasters().clone(),
+        };
+        if let Err(reason) = registry.register_declared_city_profile_with_identity(
+            owner,
+            city.environment(),
+            city.profile(),
+            identity,
+        ) {
             rollback(
                 registry,
                 slots,

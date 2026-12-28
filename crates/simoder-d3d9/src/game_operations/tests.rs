@@ -1,5 +1,6 @@
 //! Unit tests for the bounded game-operation dispatcher and its request contract.
 
+use super::interaction::INTERACTION_OPERATIONS;
 use super::*;
 use crate::automation_scope::ScopeSource;
 
@@ -600,7 +601,7 @@ fn probe_scope(source: ScopeSource) -> AutomationScope {
 #[test]
 fn route_catalogue_probe_names_the_advertised_and_blocked_routes() {
     let configured = probe_scope(ScopeSource::Config);
-    let ready = route_catalogue_probe(Some(&configured), true);
+    let ready = route_catalogue_probe(Some(&configured), true, &[]);
     for route in [
         "observe",
         "regions",
@@ -621,7 +622,47 @@ fn route_catalogue_probe_names_the_advertised_and_blocked_routes() {
             "{advertised} missing from {ready}"
         );
     }
-    let cold = route_catalogue_probe(None, false);
+    assert!(
+        ready.contains(
+            "blocked-missing-interaction-seam=[click,drag,build-road,assign-zone,place-building]"
+        ),
+        "{ready}"
+    );
+    for unavailable in [
+        "click",
+        "drag",
+        "build-road",
+        "assign-zone",
+        "place-building",
+    ] {
+        let advertised = ready
+            .split_once("advertised=[")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(list, _)| list)
+            .unwrap_or_default();
+        assert!(
+            !advertised.contains(unavailable),
+            "{unavailable} must not be advertised without a qualified seam: {ready}"
+        );
+    }
+    let seam_ready = route_catalogue_probe(Some(&configured), true, &INTERACTION_OPERATIONS);
+    for route in [
+        "click",
+        "drag",
+        "build-road",
+        "assign-zone",
+        "place-building",
+    ] {
+        assert!(
+            seam_ready.contains(route),
+            "{route} missing from {seam_ready}"
+        );
+    }
+    assert!(
+        seam_ready.contains("blocked-missing-interaction-seam=[]"),
+        "{seam_ready}"
+    );
+    let cold = route_catalogue_probe(None, false, &INTERACTION_OPERATIONS);
     let cold_advertised = cold.split(" sandbox=").next().unwrap_or_default();
     assert!(!cold_advertised.contains("load-city"));
     assert!(!cold_advertised.contains("capture-frame"));
@@ -634,15 +675,15 @@ fn route_catalogue_probe_names_the_advertised_and_blocked_routes() {
 #[test]
 fn route_catalogue_probe_reports_the_scope_origin() {
     let configured = probe_scope(ScopeSource::Config);
-    let config = route_catalogue_probe(Some(&configured), false);
+    let config = route_catalogue_probe(Some(&configured), false, &[]);
     assert!(config.contains("sandbox=configured(config)"), "{config}");
     let environment_scope = probe_scope(ScopeSource::Environment);
-    let environment = route_catalogue_probe(Some(&environment_scope), false);
+    let environment = route_catalogue_probe(Some(&environment_scope), false, &[]);
     assert!(
         environment.contains("sandbox=configured(env)"),
         "{environment}"
     );
-    let unconfigured = route_catalogue_probe(None, false);
+    let unconfigured = route_catalogue_probe(None, false, &[]);
     assert!(unconfigured.contains("sandbox=unconfigured"));
     assert!(!unconfigured.contains("configured("), "{unconfigured}");
 
@@ -650,7 +691,7 @@ fn route_catalogue_probe_reports_the_scope_origin() {
         scope: Scope::SandboxClass,
         source: ScopeSource::Config,
     };
-    let class_probe = route_catalogue_probe(Some(&class), false);
+    let class_probe = route_catalogue_probe(Some(&class), false, &[]);
     assert!(
         class_probe.contains("sandbox=class(config)"),
         "{class_probe}"
@@ -732,6 +773,7 @@ fn mcp_route_packet(route: &str) -> Option<Value> {
         "region-runtime" => json!({ "op": "region-runtime" }),
         "region-validate" => json!({ "op": "region-validate", "modId": "example.region" }),
         "region-metadata" => json!({ "op": "region-metadata" }),
+        "region-upgrade" => json!({ "op": "region-upgrade", "action": "status" }),
         "mod-settings-get" => json!({ "op": "mod-settings-get", "modId": "simoder.example" }),
         "mod-settings-set" => json!({
             "op": "mod-settings-set", "modId": "simoder.example",
@@ -774,6 +816,25 @@ fn mcp_route_packet(route: &str) -> Option<Value> {
         "select-tool" => json!({
             "op": "select-tool", "toolId": null, "deselect": true, "roadDrawType": null
         }),
+        "click" => json!({
+            "op": "click", "captureId": "0000000000000004", "x": 0.5, "y": 0.25
+        }),
+        "drag" => json!({
+            "op": "drag", "captureId": "0000000000000004", "startX": 0.1, "startY": 0.2,
+            "endX": 0.8, "endY": 0.9, "steps": 12
+        }),
+        "build-road" => json!({
+            "op": "build-road", "drawType": "straight",
+            "start": { "x": 10.0, "y": 20.0 }, "end": { "x": 30.0, "y": 20.0 }, "steps": 12
+        }),
+        "assign-zone" => json!({
+            "op": "assign-zone", "zoneType": "residential",
+            "start": { "x": 10.0, "y": 20.0 }, "end": { "x": 30.0, "y": 20.0 }, "steps": 10
+        }),
+        "place-building" => json!({
+            "op": "place-building", "toolId": 9,
+            "position": { "x": 10.0, "y": 20.0 }, "rotateSteps": 2
+        }),
         _ => return None,
     })
 }
@@ -791,12 +852,22 @@ fn advertised_route_names_match_the_dispatch_table() {
     dispatchable.extend_from_slice(AUTHORIZED_ROUTES);
     dispatchable.extend_from_slice(SANDBOX_ROUTES);
     dispatchable.push(CAPTURE_FRAME);
-    for (scope, capture_ready) in [
-        (Some(probe_scope(ScopeSource::Config)), false),
-        (Some(probe_scope(ScopeSource::Environment)), true),
-        (None, false),
+    let interaction_names: Vec<&str> = INTERACTION_OPERATIONS
+        .iter()
+        .map(|operation| operation.name())
+        .collect();
+    dispatchable.extend_from_slice(&interaction_names);
+    for (scope, capture_ready, interaction) in [
+        (Some(probe_scope(ScopeSource::Config)), false, &[][..]),
+        (Some(probe_scope(ScopeSource::Environment)), true, &[][..]),
+        (None, false, &[][..]),
+        (
+            Some(probe_scope(ScopeSource::Config)),
+            true,
+            &INTERACTION_OPERATIONS[..],
+        ),
     ] {
-        let probe = route_catalogue_probe(scope.as_ref(), capture_ready);
+        let probe = route_catalogue_probe(scope.as_ref(), capture_ready, interaction);
         let advertised = probe
             .split_once("advertised=[")
             .and_then(|(_, rest)| rest.split_once(']'))
@@ -813,6 +884,16 @@ fn advertised_route_names_match_the_dispatch_table() {
             let reply = dispatch(packet.to_string().as_bytes(), 100, sandbox, |_, _, _| {
                 Ok(r#"{"ok":true,"result":{}}"#.into())
             });
+            if interaction_names.contains(&route) {
+                // World and gesture operations are owner-bound v7 requests; the unbound v6
+                // dispatcher must never recognize them, so the advertised probe names are
+                // resolved by the interaction seam rather than this router path.
+                assert!(
+                    matches!(reply, Err(DispatchError::Invalid)),
+                    "advertised interaction route {route} must not decode in the unbound v6 path: {reply:?}"
+                );
+                continue;
+            }
             assert!(
                 !matches!(reply, Err(DispatchError::Invalid)),
                 "advertised route {route} is rejected as unrecognized: {reply:?}"
@@ -1023,6 +1104,26 @@ fn mcp_scoped_packets_decode_to_their_operations() {
             r#"{"op":"select-tool","toolId":null,"deselect":true,"roadDrawType":null}"#,
             true,
         ),
+        (
+            r#"{"op":"click","captureId":"0000000000000004","x":0.5,"y":0.25}"#,
+            true,
+        ),
+        (
+            r#"{"op":"drag","captureId":"0000000000000004","startX":0.1,"startY":0.2,"endX":0.8,"endY":0.9,"steps":16}"#,
+            true,
+        ),
+        (
+            r#"{"op":"build-road","toolId":7,"drawType":"straight","start":{"x":10,"y":20},"end":{"x":30,"y":20},"steps":8}"#,
+            true,
+        ),
+        (
+            r#"{"op":"assign-zone","zoneType":"residential","start":{"x":10,"y":20},"end":{"x":30,"y":20},"steps":8}"#,
+            true,
+        ),
+        (
+            r#"{"op":"place-building","toolId":9,"position":{"x":10,"y":20},"rotateSteps":2}"#,
+            true,
+        ),
     ] {
         let request: ScopedOperation =
             serde_json::from_str(packet).unwrap_or_else(|error| panic!("{packet}: {error}"));
@@ -1227,21 +1328,30 @@ fn claim_city_accepts_sandbox_class_or_matching_exact_and_validates_name_allowli
     }
 }
 
-/// Removed interaction operations are no longer part of the parsed wire contract.
+/// Interaction operations are part of the owner-bound wire contract, but they never travel through
+/// the EAWebKit router packet builder.
 #[test]
-fn removed_interaction_operations_are_rejected_at_decode() {
-    // The host no longer parses operations for which no background interaction seam exists;
-    // the MCP catalog reports them as unavailable without reaching the host.
+fn interaction_operations_decode_but_never_take_the_router_path() {
+    let sandbox =
+        serde_json::from_str::<SandboxTarget>(r#"{"regionId":6,"cityId":34,"cityUid":1026}"#)
+            .unwrap();
     for request in [
         r#"{"op":"build-road","toolId":7,"drawType":"straight","start":{"x":10,"y":20},"end":{"x":30,"y":20},"steps":8}"#,
-        r#"{"op":"assign-zone","zoneType":"residential","start":{"x":10,"y":20},"end":{"x":30,"y":20}}"#,
+        r#"{"op":"assign-zone","zoneType":"residential","start":{"x":10,"y":20},"end":{"x":30,"y":20},"steps":8}"#,
         r#"{"op":"place-building","toolId":9,"position":{"x":10,"y":20},"rotateSteps":2}"#,
         r#"{"op":"click","captureId":"0000000000000004","x":0.5,"y":0.25}"#,
         r#"{"op":"drag","captureId":"0000000000000004","startX":0.1,"startY":0.1,"endX":0.9,"endY":0.9,"steps":16}"#,
     ] {
-        assert!(
-            serde_json::from_str::<ScopedOperation>(request).is_err(),
-            "{request} must not decode without a qualified interaction seam"
+        let operation: ScopedOperation =
+            serde_json::from_str(request).unwrap_or_else(|error| panic!("{request}: {error}"));
+        assert!(operation.is_interaction(), "{request}");
+        assert!(operation.requires_sandbox(), "{request}");
+        assert_eq!(
+            operation.router_packet(Some(Scope::Exact(sandbox))),
+            Err(PacketRefusal::Denied(
+                "World and gesture operations are dispatched through the host interaction seam, not the EAWebKit router"
+            )),
+            "{request}"
         );
     }
 }

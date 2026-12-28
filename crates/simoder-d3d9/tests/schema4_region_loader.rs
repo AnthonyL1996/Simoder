@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
-use flate2::write::ZlibEncoder;
+use flate2::write::{GzEncoder, ZlibEncoder};
 use simoder_core::DiagnosticLogPipeline;
 use simoder_d3d9::region_engine::{
     DeclaredEnvironment, DeclaredRegionPackageSource, EnrolledModDirectory,
@@ -1647,4 +1647,227 @@ fn unchanged_region_package_tick_uses_cached_fingerprint_without_copying_or_hash
         "the combined fingerprint is derived from the cached per-package digest"
     );
     assert_eq!(Arc::strong_count(&payload), 2);
+}
+
+// --- 128-side regional site-0 save/reload recovery ---------------------------------------------
+
+fn push_be_word(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_be_bytes());
+}
+
+/// A 512-side EcoGame state with an empty unit table and an empty EcoPathSet: the shape the
+/// engine's own save writes over a mixed-size region's retail 128-side regional site-0 state.
+fn stale_site0_state(environment: u32, side: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    push_be_word(&mut bytes, 20); // version
+    push_be_word(&mut bytes, 0x622B_9CD7); // game id
+    push_be_word(&mut bytes, 0x1123_389E); // scripts v20
+    push_be_word(&mut bytes, 0); // addons
+    push_be_word(&mut bytes, environment);
+    for anchor in [1, 0xFD8D_1022, 0x0F57_16BC] {
+        push_be_word(&mut bytes, anchor);
+    }
+    push_be_word(&mut bytes, 0); // ticks
+    push_be_word(&mut bytes, 0); // next UID
+    push_be_word(&mut bytes, 1); // map count
+    push_be_word(&mut bytes, 4); // map version
+    push_be_word(&mut bytes, 0xD779_C976);
+    push_be_word(&mut bytes, side * side);
+    for _ in 0..side * side {
+        push_be_word(&mut bytes, 0);
+    }
+    bytes.extend_from_slice(&0u64.to_be_bytes()); // map checksum (all cells zero)
+    push_be_word(&mut bytes, 0); // unit count
+    push_be_word(&mut bytes, 0); // max slots
+    push_be_word(&mut bytes, 13); // unit table version
+    push_be_word(&mut bytes, 6); // path-set version, empty slot tables, no groups
+    for _ in 0..11 {
+        push_be_word(&mut bytes, 0);
+    }
+    bytes
+}
+
+fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(raw).expect("gzip");
+    encoder.finish().expect("gzip finish")
+}
+
+/// Save/reload round trip for the 128-side regional site-0 layout: a fresh mixed-size region keeps
+/// its generated 128-side state across the engine's first save, which rewrites the region state at
+/// the 8 km profile with no units and no paths. The repair pass restores the generated 128-side
+/// state before the next load, so the shared-alias read still opens it through the 2 km profile;
+/// a 512-side save that still carries transport is kept untouched instead.
+#[test]
+fn a_stale_512_side_site0_rewrite_is_restored_from_the_generated_128_side_state() {
+    use std::time::{Duration, SystemTime};
+
+    use simoder_d3d9::region_engine::SharedAliasSiteLayout;
+    use simoder_d3d9::region_engine::repair_stale_region_site0_states;
+    use simoder_d3d9::region_engine::save_environments::{
+        AliasStateSource, alias_state_layout_for_alias_sharing,
+    };
+    use simoder_formats::region_city_state::{resize_state_maps, state_map_sides, state_transport};
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let state_dir = root.path().join("simoder");
+    let mod_root = write_schema4_mixed_mod(root.path(), "mod.schema4", "poznan-shape");
+    let mods = [EnrolledModDirectory::new("mod.schema4", &mod_root)];
+    let registry = RegionEnvironmentRegistry::new();
+    let logs = DiagnosticLogPipeline::new();
+    let report = run(&mods, &state_dir, &registry, &logs);
+    assert_eq!(report.applied().len(), 1, "one applied mixed-size region");
+
+    let retail = RetailTemplate::for_region("poznan-shape");
+    let alias = retail.region_group();
+    let overlay = report.declared_packages()[0]
+        .bootstrap_overlay
+        .as_ref()
+        .expect("generated states are carried by the bootstrap overlay");
+    let generated_packed = overlay_state(overlay, retail.region_state());
+    let generated_raw = gunzip_state(&generated_packed).expect("generated state gunzips");
+    // The generated regional state is the retail 128-side layout and carries the transport.
+    let generated_transport = state_transport(&generated_raw).expect("generated transport");
+    let generated_sides = state_map_sides(&generated_raw).expect("generated sides");
+    assert!(
+        generated_sides.iter().all(|&side| side == 128),
+        "the generated regional state keeps the retail 128-side layout: {generated_sides:?}"
+    );
+    assert_eq!(
+        generated_transport.units, 9,
+        "three plot anchors + six plot auxiliaries"
+    );
+    assert!(
+        generated_transport.paths > 0,
+        "the generated regional state carries the authored EcoPathSet"
+    );
+
+    // The save the engine reads/writes is <save_root>/<region>/0/state_file_*.egb.
+    let save_root = root.path().join("save");
+    let site = save_root.join("115").join("0");
+    fs::create_dir_all(&site).expect("site-0 save dir");
+    let name = "state_file_87_1798155347945.egb";
+    let path = site.join(name);
+
+    // Fresh region: the create flow copies the generated 128-side state into the save directory.
+    fs::write(&path, &generated_packed).expect("fresh site-0 save");
+    // A later "now" keeps the resolution on the active region instead of the 15 s fresh window.
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    let fresh =
+        alias_state_layout_for_alias_sharing(Some(&save_root), alias, Some(115), true, later);
+    assert_eq!(fresh.observed_side, Some(128));
+    assert_eq!(fresh.source, AliasStateSource::ActiveRegionState);
+
+    // Engine save under the active 8 km city: the region state is rewritten at 512 with no units
+    // and no paths. Decoded from the real PO region 115 rewrite (`units=0, paths=0, 36 x 512`).
+    let stale = gzip_bytes(&stale_site0_state(alias, 512));
+    fs::write(&path, &stale).expect("engine 512-side rewrite");
+    let broken =
+        alias_state_layout_for_alias_sharing(Some(&save_root), alias, Some(115), true, later);
+    assert_eq!(
+        broken.observed_side,
+        Some(512),
+        "the engine rewrite is a 512-side state"
+    );
+    let broken_raw = gunzip_state(&stale).expect("stale gunzips");
+    assert!(
+        state_transport(&broken_raw)
+            .expect("stale transport")
+            .is_empty(),
+        "the rewrite lost its units and paths"
+    );
+
+    // Startup repair (what `apply_region_declarations` runs after the declaration pass): only the
+    // stale transport-less rewrite is replaced with the generated 128-side state.
+    let repair = repair_stale_region_site0_states(Some(&save_root), report.declared_packages());
+    assert_eq!(repair.issues, Vec::new(), "no repair issue");
+    assert_eq!(repair.repaired.len(), 1, "one stale site-0 state restored");
+    assert_eq!(repair.repaired[0].region, 115);
+    assert_eq!(repair.repaired[0].environment, alias);
+    assert_eq!(repair.repaired[0].state_file, name);
+    let backup_file = repair.repaired[0].backup_file.clone();
+    assert_eq!(
+        fs::read(site.join(&backup_file)).expect("stale backup"),
+        stale,
+        "the replaced stale bytes are kept as a backup"
+    );
+    assert_eq!(
+        fs::read(&path).expect("repaired site-0 save"),
+        generated_packed,
+        "the generated 128-side state replaces the stale rewrite"
+    );
+    let repaired =
+        alias_state_layout_for_alias_sharing(Some(&save_root), alias, Some(115), true, later);
+    assert_eq!(
+        repaired.observed_side,
+        Some(128),
+        "the next load resolves the retail 128-side layout again"
+    );
+    let restored_raw = gunzip_state(&fs::read(&path).expect("restored state")).expect("gunzip");
+    assert_eq!(
+        state_transport(&restored_raw).expect("restored transport"),
+        generated_transport,
+        "transport survives the save/repair/reload round trip"
+    );
+
+    // Reload with the 8 km city active: the 128-side state opens through the shared 2 km profile,
+    // exactly like a fresh 128-side region, and the next city environment restores 8 km.
+    let large_environment = report.applied()[0]
+        .region
+        .cities()
+        .iter()
+        .find(|city| city.profile().eco_side() == 512)
+        .expect("8 km city")
+        .environment();
+    assert_eq!(
+        registry
+            .activate_environment(large_environment)
+            .map(|profile| profile.eco_side()),
+        Some(512)
+    );
+    let layout =
+        registry.prepare_shared_alias_site_state(alias, repaired.observed_side, repaired.source);
+    assert_eq!(layout, SharedAliasSiteLayout::ProvisionedProfile);
+    assert_eq!(
+        registry.active_profile().map(|profile| profile.eco_side()),
+        Some(128),
+        "the site-0 read previews the 2 km profile"
+    );
+    assert_eq!(
+        registry
+            .activate_environment(large_environment)
+            .map(|profile| profile.eco_side()),
+        Some(512),
+        "the next accepted city environment restores the 8 km profile"
+    );
+
+    // Counter-case (older 512-side mixed-region save that still carries transport, e.g. a region
+    // created before this fix): a 512-side profile rewrite with the generated tail is NOT stale.
+    let older_512 = gzip_bytes(&resize_state_maps(&generated_raw, 512).expect("resize to 512"));
+    fs::write(&path, &older_512).expect("older 512-side save");
+    let kept =
+        alias_state_layout_for_alias_sharing(Some(&save_root), alias, Some(115), true, later);
+    assert_eq!(kept.observed_side, Some(512));
+    let second = repair_stale_region_site0_states(Some(&save_root), report.declared_packages());
+    assert!(
+        second.repaired.is_empty(),
+        "a 512-side state that still carries transport is left alone"
+    );
+    assert!(second.issues.is_empty());
+    assert_eq!(
+        fs::read(&path).expect("older save"),
+        older_512,
+        "the older transport-carrying save is untouched"
+    );
+    let older_raw = gunzip_state(&older_512).expect("older gunzips");
+    assert_eq!(
+        state_transport(&older_raw).expect("older transport"),
+        generated_transport
+    );
+    assert_eq!(state_map_sides(&older_raw).expect("older sides")[0], 512);
+    // The backup from the first repair is still there and was not rewritten by the second pass.
+    assert_eq!(
+        fs::read(site.join(&backup_file)).expect("earlier backup"),
+        stale
+    );
 }

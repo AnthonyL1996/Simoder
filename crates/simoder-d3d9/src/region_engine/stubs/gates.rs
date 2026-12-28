@@ -6,91 +6,45 @@ use super::*;
 
 /// Emit the shared instance gate used by both `cEcoGame::InitGame` stubs.
 ///
-/// The gate is also the **single writer** of the city-context level of the two-level
-/// custom-dimension decision: before any profile check it publishes
-/// `[esi+0x3D4]` (the EGB environment of the state this instance is initializing) into
-/// [`GateAddresses::city_environment`] and sets [`GateAddresses::city_environment_known`]. The
-/// city instance publishes the city environment and the region game publishes its own authored
-/// environment, which is how the process-wide terrain sites tell the two apart without a
-/// `cEcoGame` instance of their own.
+/// The gate reads `[esi+0x3D4]` (the EGB environment of the state this instance is initializing),
+/// writes it into [`GateAddresses::instance_observed_environment`], and calls the native
+/// state-header adopter through [`GateAddresses::state_environment_adopter`]. The adopter alone
+/// decides whether to publish the environment into the global city context (it skips global
+/// publication for background neighbor `cEcoGame::InitGame` calls while the player is in
+/// `CityView`) and sets [`GateAddresses::instance_accepted`] for this initializing instance.
 ///
-/// Immediately after publishing, the gate calls the native state-header adopter through
-/// [`GateAddresses::state_environment_adopter`]. That call activates the profile a declared custom
-/// region provisioned for the just-published environment, so a UI-click load that never ran the
-/// load-dispatch scope publication still takes the custom dimensions of its own city instead of
-/// replaying retail and failing the state read. It never clears a
-/// selection: an unprovisioned (vanilla or foreign) environment leaves the registry untouched and
-/// the comparisons below fail closed.
-///
-/// The gate then takes the custom branch only when the profile is custom-active, the profile's
-/// 64-bit environment id has a zero high half (the EGB field is `u32`), and the just-published
-/// environment equals the profile's environment **or** its provisioned alternate environment (the
-/// declared region's own environment group). Every other case jumps to the caller's vanilla replay,
-/// so a genuinely foreign state still keeps the retail dimensions.
-///
-/// `EAX` is preserved across the gate (`push eax` first, `pop eax` on both paths) and `EFLAGS`
-/// are restored by the single `pushfd` before either branch does work.
+/// After the adopter returns, the gate takes the custom branch only when
+/// [`GateAddresses::instance_accepted`] is non-zero; otherwise it jumps to the caller's vanilla
+/// replay. `EAX` is preserved across the gate (`push eax` first, `pop eax` on both paths) and
+/// `EFLAGS` are restored by the single `pushfd` before either branch does work.
 pub(crate) fn emit_instance_gate(
     code: &mut Vec<u8>,
     gate: GateAddresses,
     vanilla_jumps: &mut Vec<usize>,
 ) {
     code.extend_from_slice(&[0x9C, 0x50]); // pushfd ; push eax
-    // mov eax, [esi+3D4h] ; mov [city_environment], eax ; mov byte [known], 1
+    // mov eax, [esi+3D4h] ; mov [instance_observed_environment], eax
     code.extend_from_slice(&[0x8B, 0x86]);
     code.extend_from_slice(&ECO_GAME_ENVIRONMENT_OFFSET.to_le_bytes());
     code.push(0xA3);
-    code.extend_from_slice(&gate.city_environment.to_le_bytes());
-    code.extend_from_slice(&[0xC6, 0x05]);
-    code.extend_from_slice(&gate.city_environment_known.to_le_bytes());
-    code.push(0x01);
+    code.extend_from_slice(&gate.instance_observed_environment.to_le_bytes());
     // pushad ; call dword ptr [state_environment_adopter] ; popad
     //
-    // Adopt the provisioned profile of the just-published state environment before the profile
-    // check. `pushad`/`popad` keep every general-purpose register
-    // (notably the published environment in `EAX`) across the cdecl call; `EFLAGS` were saved by
-    // the single `pushfd` above and are popped before either branch runs, so the callee's flags do
-    // not reach the retail continuation.
+    // Let the adopter evaluate background-neighbor isolation, update the per-instance
+    // `InstanceInitScalars` (`eco_side_pair`, `play_area_bounds`, `accepted`), and conditionally
+    // publish the global city context. `pushad`/`popad` keep every general-purpose register across
+    // the cdecl call; `EFLAGS` were saved by the single `pushfd` above.
     code.push(0x60);
     code.extend_from_slice(&[0xFF, 0x15]);
     code.extend_from_slice(&gate.state_environment_adopter.to_le_bytes());
     code.push(0x61);
-    // Reject jumps are collected and patched to the caller's vanilla replay at the end.
-    let mut emit_reject = |code: &mut Vec<u8>, condition: u8| {
-        let mut operands = Vec::with_capacity(1);
-        emit_jcc_rel32(code, condition, &mut operands);
-        vanilla_jumps.extend(operands);
-    };
-    // cmp byte ptr [custom_active], 0 ; je vanilla
+    // cmp byte ptr [instance_accepted], 0 ; je vanilla
     code.extend_from_slice(&[0x80, 0x3D]);
-    code.extend_from_slice(&gate.custom_active.to_le_bytes());
+    code.extend_from_slice(&gate.instance_accepted.to_le_bytes());
     code.push(0x00);
-    emit_reject(code, 0x84);
-    // cmp dword ptr [environment+4], 0 ; jne vanilla (u64 id must fit the u32 EGB field)
-    code.extend_from_slice(&[0x83, 0x3D]);
-    code.extend_from_slice(&gate.environment.wrapping_add(4).to_le_bytes());
-    code.push(0x00);
-    emit_reject(code, 0x85);
-    // cmp eax, [environment] ; je matched
-    code.extend_from_slice(&[0x3B, 0x05]);
-    code.extend_from_slice(&gate.environment.to_le_bytes());
-    let mut matched_jumps = Vec::with_capacity(1);
-    emit_jcc_rel32(code, 0x84, &mut matched_jumps);
-    // cmp dword ptr [alternate_environment+4], 0 ; jne vanilla
-    code.extend_from_slice(&[0x83, 0x3D]);
-    code.extend_from_slice(&gate.alternate_environment.wrapping_add(4).to_le_bytes());
-    code.push(0x00);
-    emit_reject(code, 0x85);
-    // cmp eax, [alternate_environment] ; jne vanilla
-    code.extend_from_slice(&[0x3B, 0x05]);
-    code.extend_from_slice(&gate.alternate_environment.to_le_bytes());
-    emit_reject(code, 0x85);
-    drop(emit_reject);
-    // matched: the caller's custom branch starts here.
-    let matched = code.len();
-    for operand in matched_jumps {
-        patch_rel32(code, operand, matched);
-    }
+    let mut operands = Vec::with_capacity(1);
+    emit_jcc_rel32(code, 0x84, &mut operands);
+    vanilla_jumps.extend(operands);
 }
 
 /// Emit `cEcoGame` grid-dimension stub replacing `movq xmm0, [eax]; movq [esi+44Ch], xmm0`
@@ -293,6 +247,40 @@ pub fn emit_physics_face_stub(code: &mut Vec<u8>, physics_face_addr: u32) {
 /// city's rendered terrain, so the raycast fallback boundary moves outward from `±1024 m`. It
 /// cannot introduce an invisible wall inside the retail city: the extents only ever grow away from
 /// the retail centre that the vanilla city already occupies.
+/// Emit a profile-gated stub that skips a 7-byte effect `Start`/`Stop` virtual call
+/// (`mov edx,[eax+off]; push 0; call edx`) when `custom_active` is non-zero.
+///
+/// Used in `SC::cToolRegion::SetSelectedRegionUnit` (`0x004CE486` / `0x004CE4B6`) so custom
+/// regions keep the scaled direct 4-Beam base ring (`+0xACC`) running instead of swapping to the
+/// `MetaParticle` selected child (`VE[129]`), which does not inherit `mScale` and renders at `2×2`.
+/// On vanilla regions (`custom_active == 0`) the exact stolen instructions run untouched.
+pub fn emit_skip_effect_call_stub(code: &mut Vec<u8>, stolen: &[u8], gate: GateAddresses) {
+    emit_replace_effect_call_stub(code, &[], stolen, gate);
+}
+
+/// Emit a profile-gated stub that runs `replacement` instead of `stolen` when `custom_active`
+/// is non-zero (for example swapping a `Stop` virtual call `+0x0C` to `Start` `+0x08`), and
+/// replays `stolen` verbatim on vanilla regions.
+pub fn emit_replace_effect_call_stub(
+    code: &mut Vec<u8>,
+    replacement: &[u8],
+    stolen: &[u8],
+    gate: GateAddresses,
+) {
+    let vanilla_jmp = emit_profile_gate(code, gate);
+    // custom: pop eax ; popfd ; <replacement> ; jmp done
+    code.extend_from_slice(&[0x58, 0x9D]);
+    code.extend_from_slice(replacement);
+    let done_jmp = emit_jmp_rel8(code);
+    // vanilla: pop eax ; popfd ; <stolen>
+    let vanilla_target = code.len();
+    patch_rel8(code, vanilla_jmp, vanilla_target);
+    code.extend_from_slice(&[0x58, 0x9D]);
+    code.extend_from_slice(stolen);
+    let done_target = code.len();
+    patch_rel8(code, done_jmp, done_target);
+}
+
 pub(crate) fn emit_profile_gate(code: &mut Vec<u8>, gate: GateAddresses) -> usize {
     // pushfd ; push eax
     code.extend_from_slice(&[0x9C, 0x50]);

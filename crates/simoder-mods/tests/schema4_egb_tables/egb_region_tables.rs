@@ -222,7 +222,9 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         assert_eq!(unit.map_x, (x + 1024.0) / 2048.0);
         assert_eq!(unit.map_y, (y + 1024.0) / 2048.0);
         assert_eq!(unit.site_uid(), None, "plot anchors carry no site bin");
-        assert_eq!(unit.flags, 14);
+        // Test cities are 8 km (box half 4096): the plot anchor carries the region-view scale 4.0.
+        assert_eq!(unit.flags, 14 | simoder_mods::schema4::UNIT_FLAG_SCALE);
+        assert_eq!(unit.scale, 4.0);
         assert_eq!(unit.control16, [0, 0, 0xFFFF_FFFF, 0]);
         // 22 anchor bins: fixed retail values, zero deposit ratings when None, EAFB3FE5 = 0.
         assert_eq!(unit.bins.len(), 22);

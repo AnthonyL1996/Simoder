@@ -638,7 +638,21 @@ fn assert_descriptor_synthesizes_without_authored_states(sides: [u32; 5]) {
             "{city} EcoMap side {eco_side}"
         );
         let (table, table_len) = UnitTable::parse_prefix(&raw[offset..]).expect("unit table");
-        assert_eq!(table.units.len(), 14, "{city} donor fallback table");
+        assert_eq!(
+            table.units.len(),
+            13 + sides.len(),
+            "{city} donor fallback table carries one CityBox per region city (#153)"
+        );
+        let city_boxes: Vec<_> = table
+            .units
+            .iter()
+            .filter(|unit| unit.id == 0xEAD3_8A03)
+            .collect();
+        assert_eq!(city_boxes.len(), sides.len(), "{city} CityBox count");
+        assert!(
+            city_boxes.iter().all(|unit| unit.uid > 0 && unit.uid < 1_000_000),
+            "{city} CityBox low allocated uids"
+        );
         assert_eq!(header.next_uid, table.next_uid(), "{city} next uid");
         let half = side as f32 / 2.0;
         let edge_markers: Vec<_> = table
@@ -653,8 +667,9 @@ fn assert_descriptor_synthesizes_without_authored_states(sides: [u32; 5]) {
             table
                 .units
                 .iter()
+                .filter(|unit| unit.id != 0xEAD3_8A03 && unit.id != 0x9085_E5AC)
                 .all(|unit| unit.position[0].abs() <= half && unit.position[1].abs() <= half),
-            "{city} units stay inside the city box"
+            "{city} local donor units stay inside the city box"
         );
         let (path_set, path_len) =
             decode_pathset_prefix(&raw[offset + table_len..]).expect("highway path set");

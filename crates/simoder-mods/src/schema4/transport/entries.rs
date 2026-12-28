@@ -63,6 +63,14 @@ pub const TRANSPORT_ENTRIES: &[TransportEntry] = &[
     },
     TransportEntry {
         mode: TransportMode::Road,
+        symbol: "ave-suspension-bridge",
+        entry_id: 0x9C83_A35F,
+        retail_role: "ave_suspension_bridge",
+        confluence69_paths: 0,
+        open_scp_name: None,
+    },
+    TransportEntry {
+        mode: TransportMode::Road,
         symbol: "ramp",
         entry_id: 0x5203_387D,
         retail_role: "connector_ramp",
@@ -229,6 +237,9 @@ pub enum RoadClass {
     /// Bridge road (`bridge`, `4CB8F48E`).
     #[strum(serialize = "bridge")]
     Bridge,
+    /// High Density Avenue suspension bridge (`ave-suspension-bridge`, `9C83A35F`).
+    #[strum(serialize = "ave-suspension-bridge")]
+    AveSuspensionBridge,
     /// Connector ramp (`ramp`, `5203387D`).
     #[strum(serialize = "ramp")]
     Ramp,
@@ -253,6 +264,7 @@ impl RoadClass {
             Self::Highway => "highway",
             Self::Connector => "connector",
             Self::Bridge => "bridge",
+            Self::AveSuspensionBridge => "ave-suspension-bridge",
             Self::Ramp => "ramp",
             Self::Access => "access",
             Self::Stub => "stub",
@@ -424,6 +436,7 @@ mod tests {
             RoadClass::Highway,
             RoadClass::Connector,
             RoadClass::Bridge,
+            RoadClass::AveSuspensionBridge,
             RoadClass::Ramp,
             RoadClass::Access,
             RoadClass::Stub,
@@ -453,10 +466,11 @@ mod tests {
 
     #[test]
     fn entry_table_pins_retail_roles_open_scp_names_and_counts() {
-        let expected: [(&str, &str, u32, Option<&str>); 15] = [
+        let expected: [(&str, &str, u32, Option<&str>); 16] = [
             ("highway", "highway_ground", 9, Some("HIGHWAY_GROUND")),
             ("connector", "legacy alias of highway_ground", 0, None),
             ("bridge", "highway_bridge", 2, Some("HIGHWAY_BRIDGE")),
+            ("ave-suspension-bridge", "ave_suspension_bridge", 0, None),
             ("ramp", "connector_ramp", 4, None),
             ("access", "access_piece", 8, None),
             ("stub", "connection_stub_128m", 3, Some("INTERNAL")),
@@ -507,6 +521,7 @@ mod tests {
             RoadClass::Access,
             RoadClass::CitySpur,
             RoadClass::GreatWorksAccess,
+            RoadClass::AveSuspensionBridge,
         ] {
             assert!(!class.is_portal_attachable(), "{class:?}");
             assert!(!is_portal_attachable_entry(class.entry_id()), "{class:?}");

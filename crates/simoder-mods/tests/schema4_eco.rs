@@ -307,6 +307,107 @@ fn absent_eco_keeps_the_donor_ed_default() {
         entries.iter().all(|entry| entry.data == donor),
         "donor flat ED default unchanged"
     );
+    // Without eco.png, 59504252 (forestMapMinMax) preserves the neutral all-zero table
+    // and all sibling donor properties on 59504252.
+    let forest_prop = plan
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.resource.instance
+                == simoder_formats::symbol_dictionary::FOREST_MAP_MIN_MAX_PROP_INSTANCE
+        })
+        .expect("forestMapMinMax prop entry");
+    let parsed = simoder_formats::PropertyFile::parse(&forest_prop.data).expect("parse 59504252");
+    let forest_field = parsed
+        .values
+        .iter()
+        .find(|prop| {
+            prop.hash == simoder_formats::symbol_dictionary::REGION_FOREST_MAP_MIN_MAX_PROPERTY_ID
+        })
+        .expect("0xEFE654C7 forestMapMinMax property");
+    let simoder_formats::Kind::Array(ref values) = forest_field.kind else {
+        panic!("expected Vector2 array");
+    };
+    assert_eq!(values.len(), 341);
+    assert!(
+        values
+            .iter()
+            .all(|value| matches!(value, simoder_formats::Value::Vector2([a, b]) if *a == 0.0 && *b == 0.0)),
+        "absent eco keeps all-zero forestMapMinMax"
+    );
+}
+
+#[test]
+fn authored_forest_eco_rebuilds_forest_map_min_max_prop() {
+    let _ = common::game_data::ensure_game_data();
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Localized forest in top-left quadrant (mip0 tiles x<8, y<8 have G=255; rest have G=0).
+    let side = ED_FIELD_SIDE as usize;
+    let mut rgb = vec![0_u8; side * side * 3];
+    for y in 0..side {
+        for x in 0..side {
+            let idx = (y * side + x) * 3;
+            rgb[idx] = 255;
+            rgb[idx + 1] = if x < side / 2 && y < side / 2 { 255 } else { 0 };
+            rgb[idx + 2] = 255;
+        }
+    }
+    let mut eco_png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut eco_png, ED_FIELD_SIDE, ED_FIELD_SIDE);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("forest PNG header");
+        writer.write_image_data(&rgb).expect("forest PNG data");
+    }
+    write_eco_mod(dir.path(), 8192, 1024, Some(&eco_png));
+    let region = only_region(dir.path());
+    let plan = plan_region(dir.path(), &region).expect("plan with localized forest eco");
+    let forest_prop = plan
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.resource.instance
+                == simoder_formats::symbol_dictionary::FOREST_MAP_MIN_MAX_PROP_INSTANCE
+        })
+        .expect("forestMapMinMax prop entry");
+    let parsed = simoder_formats::PropertyFile::parse(&forest_prop.data).expect("parse 59504252");
+    let forest_field = parsed
+        .values
+        .iter()
+        .find(|prop| {
+            prop.hash == simoder_formats::symbol_dictionary::REGION_FOREST_MAP_MIN_MAX_PROPERTY_ID
+        })
+        .expect("0xEFE654C7 forestMapMinMax property");
+    let simoder_formats::Kind::Array(ref values) = forest_field.kind else {
+        panic!("expected Vector2 array");
+    };
+    assert_eq!(values.len(), 341);
+    // Mip0 (first 256 entries, 16x16 row-major): tiles (x<8, y<8) have [1.0, 1.0], others [0.0, 0.0].
+    let mut nonzero_mip0 = 0usize;
+    let mut zero_mip0 = 0usize;
+    for y in 0..16 {
+        for x in 0..16 {
+            let simoder_formats::Value::Vector2([min_g, max_g]) = values[y * 16 + x] else {
+                panic!("expected Vector2");
+            };
+            if x < 8 && y < 8 {
+                assert!((min_g - 1.0).abs() < 1e-5 && (max_g - 1.0).abs() < 1e-5);
+                nonzero_mip0 += 1;
+            } else {
+                assert_eq!(min_g, 0.0);
+                assert_eq!(max_g, 0.0);
+                zero_mip0 += 1;
+            }
+        }
+    }
+    assert_eq!(nonzero_mip0, 64);
+    assert_eq!(zero_mip0, 192);
+    // Root tile (last entry, index 340) averages 25% of pixels -> max > 0.0.
+    let simoder_formats::Value::Vector2([_, root_max]) = values[340] else {
+        panic!("expected Vector2 root");
+    };
+    assert!(root_max > 0.0, "root forest tile must have max > 0.0");
 }
 
 #[test]

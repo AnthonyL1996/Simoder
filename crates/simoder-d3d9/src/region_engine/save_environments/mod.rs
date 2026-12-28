@@ -74,6 +74,7 @@ use scan::{
 mod alias_layout;
 mod scan;
 mod scope;
+mod site0_repair;
 
 pub use alias_layout::{
     AliasStateDecision, AliasStateLayout, AliasStateSource, FRESH_REGION_STATE_WINDOW,
@@ -82,6 +83,10 @@ pub use alias_layout::{
     scan_region_site_states,
 };
 pub use scope::{ObservedCity, SaveScope, adoption_scope};
+pub use site0_repair::{
+    GeneratedSite0State, Site0Repair, Site0RepairIssue, Site0RepairReport,
+    repair_stale_site0_states,
+};
 
 /// Maximum number of city saves whose environment one scan reads.
 pub const MAX_SAVE_FILES: usize = 64;
@@ -171,6 +176,14 @@ pub enum SaveFileError {
     /// The bytes are not a readable gzip stream.
     #[error("is not a readable gzip stream: {0}")]
     Decompression(String),
+    /// The decompressed state exceeds the bound the caller asked to read.
+    #[error("decompressed size {bytes} bytes is above the {limit} byte limit")]
+    DecompressedTooLarge {
+        /// Observed decompressed size in bytes.
+        bytes: u64,
+        /// Applied bound.
+        limit: u64,
+    },
     /// The decompressed prefix is not a city state with a valid environment anchor.
     #[error(transparent)]
     State(#[from] CityStateError),

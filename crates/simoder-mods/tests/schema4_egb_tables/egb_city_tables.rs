@@ -31,6 +31,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         road_elevation: elevation,
         portal_position: [2048.0, 3000.0, elevation],
         portal_rotation: tangent,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &markers,
         options: UnitOptions::minimal(),
     })
@@ -133,6 +135,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         road_elevation: elevation,
         portal_position: [2048.0, 250.0, elevation],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options: UnitOptions::minimal(),
     })
@@ -157,6 +161,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         road_elevation: elevation,
         portal_position: [2048.0, 3000.0, elevation],
         portal_rotation: tangent,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[marker_a],
         options: UnitOptions::full(),
     })
@@ -195,6 +201,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         road_elevation: elevation,
         portal_position: [2048.0, 0.0, elevation],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options: UnitOptions::minimal(),
     })
@@ -223,6 +231,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         road_elevation: elevation,
         portal_position: [2048.0, 0.0, elevation],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options: UnitOptions::minimal(),
     })
@@ -251,6 +261,8 @@ fn city_unit_table_rejects_invalid_inputs() {
         road_elevation: -846.0,
         portal_position: [2048.0, 0.0, -846.0],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options: UnitOptions::minimal(),
     };
@@ -319,6 +331,8 @@ fn city_unit_table_rejects_invalid_inputs() {
         road_elevation: -846.0,
         portal_position: [0.0, 0.0, -846.0],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options: UnitOptions::minimal(),
     };
@@ -364,6 +378,8 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
         road_elevation: -846.0,
         portal_position: [2048.0, 0.0, -846.0],
         portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
         edge_markers: &[],
         options,
     };

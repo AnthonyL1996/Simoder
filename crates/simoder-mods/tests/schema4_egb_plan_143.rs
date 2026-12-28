@@ -219,15 +219,18 @@ fn dbgspur_two_city_spine_plus_spur_plans_and_splits_junction_paths() {
     }
     assert_eq!(
         region_units.units.len(),
-        6,
-        "two plot anchors + four plot auxiliaries, no GW units"
+        8,
+        "two plot anchors + four plot auxiliaries + two Tier R2 pair markers, no GW units"
     );
     assert!(
         region_units
             .units
             .iter()
-            .all(|unit| matches!(unit.id, 0x8C9C_3F0F | 0x752D_7FDD | 0x133D_5E11)),
-        "road-authored region emits plot anchors and plot aux only (no cluster markers)"
+            .all(|unit| matches!(
+                unit.id,
+                0x8C9C_3F0F | 0x752D_7FDD | 0x133D_5E11 | 0x9822_2E3C
+            )),
+        "road-authored region emits plot anchors, plot aux and pair markers only (no cluster markers)"
     );
     // Each region plot anchor reuses the city uid in the record's `uid` field (it is not a
     // `0x29BFE583` CityBox); the city-state CityBox records below carry the same uids in that bin.
@@ -309,8 +312,8 @@ fn dbggwnone_two_city_great_work_plus_spur_plans_with_gw_units_and_split_paths()
             .filter(|unit| unit.id == id)
             .count()
     };
-    // 2 anchors + 1 GW site + 2 GW aux + 4 plot aux = 9 units.
-    assert_eq!(region_units.units.len(), 9);
+    // 2 anchors + 1 GW site + 2 GW aux + 4 plot aux + 2 Tier R2 pair markers = 11 units.
+    assert_eq!(region_units.units.len(), 11);
     assert_eq!(
         count(0x8C9C_3F0F),
         2,

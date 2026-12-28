@@ -175,6 +175,36 @@ fn read_city_environment(path: &Path) -> Result<u32, SaveFileError> {
     environment_from_city_state(&prefix).map_err(SaveFileError::State)
 }
 
+/// Read one save's full decompressed state, bounded by `limit` decompressed bytes.
+///
+/// Used by the stale site-0 repair probe, which must walk the unit table and EcoPathSet after the
+/// map records; unlike [`read_state_prefix`] the whole state is decompressed, so the caller passes
+/// the state size bound it is prepared to hold and an oversized or gzip-bomb payload is refused.
+pub(super) fn read_full_state(path: &Path, limit: u64) -> Result<Vec<u8>, SaveFileError> {
+    let metadata = reject_reparse_or_symlink(path).map_err(|error| io_failure(&error))?;
+    if !metadata.is_file() {
+        return Err(SaveFileError::NotRegularFile);
+    }
+    if metadata.len() > MAX_SAVE_FILE_BYTES {
+        return Err(SaveFileError::TooLarge {
+            bytes: metadata.len(),
+        });
+    }
+    let file = fs::File::open(path).map_err(|error| io_failure(&error))?;
+    let mut raw = Vec::new();
+    GzDecoder::new(file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|error| SaveFileError::Decompression(error.to_string()))?;
+    if raw.len() as u64 > limit {
+        return Err(SaveFileError::DecompressedTooLarge {
+            bytes: raw.len() as u64,
+            limit,
+        });
+    }
+    Ok(raw)
+}
+
 /// Read one save's environment and first serialized EcoMap side plus its modification time.
 pub(super) fn read_state_layout(
     path: &Path,

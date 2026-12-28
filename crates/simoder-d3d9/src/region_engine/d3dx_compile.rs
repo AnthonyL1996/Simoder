@@ -201,8 +201,8 @@ mod tests {
             PATCHED_SEAMS.contains(&RegionSeam::D3dxCompileShaderIat),
             "seam 29 covers the pixel wrapper through the shared import slot"
         );
-        assert_eq!(PATCHED_SEAMS.len(), 44, "the batch grows to 44 patches");
-        assert_eq!(RegionSeam::VARIANTS.len(), 51, "51 catalogued seams");
+        assert_eq!(PATCHED_SEAMS.len(), 53, "the batch grows to 53 patches");
+        assert_eq!(RegionSeam::VARIANTS.len(), 62, "62 catalogued seams");
     }
 
     #[test]

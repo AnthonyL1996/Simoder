@@ -270,37 +270,60 @@ from `Simoder-Base`, and nothing selected an environment at all.
 
 `UiStateHost::publish_mod_reload` commits one Luau generation as a single transaction:
 
-1. `RegionEnvironmentRegistry::replace_owner_profiles` validates and commits the staged region
-   profiles (the only effect that can reject a draft on its own).
-2. `IntegratedSimoderRuntime::replace_mod_authoring_effects` commits windows, keybinds, skip-intro
-   and composed UI patches.
-3. If step 2 fails, the previous owner profile snapshot is restored, so a rejected reload never
-   leaves region profiles, windows, keybinds, or game flags half-applied.
+1. `RegionEnvironmentRegistry::commit_region_reload` validates and commits the draft's
+   `RegionDraftAction` (`ScriptedOnly`, `ApplyDeclaredLive`, or `StagePendingNextLoad`) together
+   with any scripted `api.engine.registerRegionEnvironment` calls.
+2. `GlobalPropHost::replace_owner_script_commands` commits validated PROP commands.
+3. `IntegratedSimoderRuntime::replace_mod_authoring_effects` commits windows, keybinds, UI
+   actions, and composed UI patches.
+4. If step 2 or 3 fails, the previous `OwnerProfileSnapshot` (profiles including `declared_custom`
+   and `DeclaredCityIdentity`, `pending_next_load`, `RegionReloadStatus`, and `active_env`) is
+   restored atomically so a rejected reload never leaves region state, PROP overrides, windows,
+   keybinds, or UI actions half-applied.
 
 Staging hosts (`allow_external_effects == false`) validate a `registerRegionEnvironment` profile
-and return success without touching the process-wide registry, and `getRegionEnvironment` returns
-`nil`. A reload draft accepts registrations only from `EngineOwner::Mod(id, generation)` that
-matches the draft owner and generation; any other caller is rejected instead of being attributed
-to the reloading mod.
+and return success without touching the process-wide registry, and `getRegionEnvironment` /
+`getRegionReloadStatus` return `nil`. A reload draft accepts registrations only from
+`EngineOwner::Mod(id, generation)` that matches the draft owner and generation; any other caller
+is rejected instead of being attributed to the reloading mod.
 
-Measured reload limits (retail `10.3.6.0`, `8 192 m` city loaded):
+#### Hybrid live hot-reload for region-declaring mods
 
-- Reloading a mod that has no region declaration is safe: the city keeps running, the `8 192 m`
-  selection survives untouched, and the next city reload re-initialises the external grid.
-- Reloading the region mod that supplied the startup `region.toon` declaration is **not**
-  selection-safe. Step 1 is an exact replacement and the draft holds no profiles of its own —
-  region declarations are applied at startup and on a live enable/disable but are never re-staged
-  into a reload publication —
-  so `replace_owner_profiles(owner, [])` prunes the environment and `refresh_active` falls back to
-  the vanilla `2 048 m` scalars silently, with no loader line. The in-draft refusal of
-  `activateRegionEnvironment` is correct but does not preserve a profile the declaration created:
-  the already-loaded city object keeps running, yet the next city load is refused by the game
-  (`Unable to load the city at this time`), and no `region-profile:` adoption line or grid `init` line
-  appears for it. A restart re-registers the declaration and re-selects the environment. A runtime
-  disable/enable now re-applies the declaration: disabling unregisters the owner's profiles
-  and retires the package, and re-enabling re-registers the same environment/slot, so a later city
-  load works again after the re-enable (or a restart). The script-edit hot reload remains refused;
-  disable→enable is the supported in-session edit path.
+`BaseRuntimeHost::reload_luau_mod` evaluates every mod root through
+`base_bridge::region_reload::evaluate_region_hot_reload` **before** reading scripts, staging a
+draft, or executing `onEnable`:
+
+- **Non-region mods** (`RegionDraftAction::ScriptedOnly`) keep the ordinary scripted reload path:
+  the active city keeps running untouched and the owner's scripted profiles are exact-replaced.
+- **Malformed or invalid region declarations** (invalid `region.toon` or Schema 4 `mod.toml` /
+  region / city manifest, unknown field, invalid extent/raster, symlink/reparse point, disallowed
+  container, allocation conflict, or cross-owner environment collision) fail closed immediately
+  with `REGION_HOT_RELOAD_REFUSED`; nothing is executed or published, and the live generation and
+  profiles stay completely intact.
+- **No active city loaded (menu / region view / another mod's city)**
+  (`RegionDraftAction::ApplyDeclaredLive { preserved_active_city: None, .. }`): the reloaded
+  declaration is applied live alongside the new Luau generation with `declared_custom = true` and
+  preserved region aliases — declared profiles are never pruned.
+- **Active city loaded — session-safe reload**
+  (`RegionDraftAction::ApplyDeclaredLive { preserved_active_city: Some(env), .. }`): when
+  `diff_active_city_structural_changes` reports no structural changes to the currently loaded
+  city (e.g. only scripts, locale, metadata, icons, or *other* non-loaded cities/regions changed),
+  the new Luau generation and updated non-active declarations apply live while the active city's
+  profile and `ActiveRegionScalars` stay completely intact (zero silent degradation to `2048 m`).
+- **Active city loaded — structural change to the currently loaded city**
+  (`RegionDraftAction::StagePendingNextLoad(PendingRegionReload)`): when `widthMeters` /
+  `heightMeters`, `environment_id`, `ecoSide` / `f0Side` / `physicsFace` / `controlRtSide` /
+  `layerVariant`, authored raster dimensions, `region_environment`, or removal of the active city
+  is detected, the currently loaded city's profile and scalars stay untouched in memory, the new
+  Luau generation publishes consistently (or rolls back everything on script/publish error), the
+  updated declaration is staged as `pending_next_load`, and an explicit structured warning
+  (`REGION_RELOAD_PENDING_NEXT_LOAD`) naming the mod, active city, and changed structural fields
+  is emitted to the diagnostic log and exposed via `RegionEnvironmentRegistry::pending_reload` /
+  `region_reload_status` and Luau `api.engine.getRegionReloadStatus(modId?)`. On the next city
+  transition (`clear_city_scope`, `clear_active_environment`, `adopt_load_dispatch_decision`,
+  switching cities, or `adopt_state_environment_with_layout` for a different city), the staged
+  declaration promotes automatically (`RegionReloadStatus::PromotedOnNextLoad`). Disabling or
+  revoking the mod clears any staged `pending_next_load` entry.
 
 ## Mod region declarations (`region.toon`)
 
@@ -426,11 +449,13 @@ re-synthesizes a region. When a region-declaring mod is disabled, its declaratio
 unregistered before the pass (so a newly enabled mod may claim the same environment) and its
 package is retired by the next resource sync. Slot and allocation pins stay persisted, so
 re-enabling restores the same identity. A still-enabled mod whose declaration fails the pass keeps
-its previous profiles (fail-closed) while the failure is published to the Mods list. A Luau reload
-publication never re-stages a declaration (see
-[Hot-reload publication](#hot-reload-publication)), so the script-edit reload refusal stays
-fail-closed; disable→enable or restart applies an edited region mod. Removing a declaration does not
-release its stored slot, so a region keeps its identity across runs.
+its previous profiles (fail-closed: an already-loaded city is never stripped); its failure is
+published to the Mods list and its template/package rows are dropped from the new pass. Live
+script-edit hot-reload of a region-declaring mod re-validates the declaration fail-closed and
+applies session-safe changes live or stages structural active-city changes as `pending_next_load`
+(see [Hot-reload publication](#hot-reload-publication)); disable→enable or restart continues to
+re-run full package synthesis and template mounting. Removing a declaration does not release its
+stored slot, so a region keeps its identity across runs.
 
 ### Launcher cache refresh after a live re-apply
 
@@ -1511,6 +1536,26 @@ still binds its site-0 state to the largest city profile so the unit table and E
 the profile-side upscale; a largest profile too large to resize keeps the fail-closed retail
 fallback.
 
+**The 128-side regional state survives the engine's first save.** The engine's own save under the
+active larger city profile rewrites `<save_root>/<region>/0/state_file_*.egb` at that profile's
+side (for example `512` at `8 km`) with **no units and no paths**: a fresh 128-side mixed region
+became a 512-side transport-less state after its first city save, so from the second load on the
+region had no EcoPathSet transport at all (region 115: generated 128-side state 24 units / 1038
+paths, `side=128->128`; after the save `units=0, paths=0`, 36 × `512` maps).
+`region_engine::save_environments` therefore treats a saved larger-side state whose validated unit
+table and EcoPathSet are both empty as stale: after the declaration pass has prepared the
+region-bootstrap overlays, `region_declaration_loader::repair_stale_region_site0_states` extracts
+each declared region's generated retail `128`-side regional site-0 state from its overlay and
+restores it over the newest stale saved rewrite. The stale file is kept as
+`<name>.stale-site0.bak`; the write is atomic and re-read to confirm the `128` layout, and the
+producer logs `region-site0-repair outcome=restored|untouched region=<id> env=0x… state=<file>
+[backup=<file>]` (a failed write leaves the file untouched). Fail-closed scope: a saved `128`-side
+state is already the target layout; a saved profile-side state that still carries transport (an
+older build's 512-side save, or a region without a 2 km profile) is left untouched; retail,
+regions without a generated 128-side state and a `None` save root are untouched; only the newest
+matching site-0 state is probed. The repair runs at startup and on every region-declaration
+refresh, so a fresh region keeps its transport across save/load without manual regeneration.
+
 The instance-gate adopter (`adopt_state_environment_from_state_header`) still resolves the layout
 of the site-0 state the game is about to read, because a region created by an **earlier build**
 already has the authored `128×128` state on disk
@@ -1540,6 +1585,7 @@ Compatibility matrix:
 | multi-region/Schema-4 shared alias, existing profile-side site-0 (`active-region-state`, side > 128) | saved/engine state at its serialized side (no overlay) | gate opens with the matching active or preview profile's side; active city scope/CHUNK_SPACE/REGION_UV untouched | city state re-derives and clears the temporary alternate |
 | custom region created by an earlier build, not yet saved | authored `v17`, 33 maps, `128×128` | `AliasBootstrap`: retail `128×128` / `±1024` | city state opens the profile |
 | custom region saved by the engine | engine rewrite: `v20`, 36 maps, profile `eco_side` | alias gate opens the profile | city state opens the profile |
+| mixed-size region with a `2 km` city, saved by the engine at a larger profile | stale rewrite: profile-side maps, `0` units, `0` paths; startup repair restores the generated `128`-side state (backup `<name>.stale-site0.bak`) | alias gate opens the 2 km profile preview for the `128`-side state | city state opens the profile |
 | retail region | vanilla state | retail | retail, untouched fast path |
 | vanilla registry (custom region mod disabled) | package never mounted | retail | retail |
 

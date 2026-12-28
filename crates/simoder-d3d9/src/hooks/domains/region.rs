@@ -46,6 +46,43 @@ pub enum RegionSeam {
     EcoGameGrid,
     /// `cEcoGame` `PlayArea` mirror write feeding the derived play-cell fields (`PlayCell`).
     EcoGameBounds,
+    /// `SC::cToolRegion::CreateRegionUnitBorderEffects` `mGame->PlayArea()` call (RVA `0x004C_F6E2`).
+    ///
+    /// On custom city profiles, `EcoGameBounds` overrides `cEcoGame+0x41C` to the city's full plot
+    /// (`8192×8192` for Poznań). Because `CRUBE` then multiplies `PlayArea` by each anchor's
+    /// `mScale`, Poznań's pick box swallowed the entire `32×32 km` region and intercepted every
+    /// click meant for other cities or Great Works. This gated stub returns the retail `2048×2048`
+    /// base box (`±1024.0f`) so `±1024 × mScale` produces exact non-overlapping pick boxes.
+    CrubeBasePlayArea,
+    /// `SC::cToolRegion::SetSelectedRegionUnit` `Stop(+0xACC[idx])` call (`mov edx,[eax+0xC]; push 0; call edx`).
+    ///
+    /// When a custom city profile is active, keeps the scaled direct 4-Beam base ring (`+0xACC`)
+    /// running instead of letting selection hide it behind the unscaled `2×2` MetaParticle child ring.
+    SetSelectedKeepBaseBorder,
+    /// `SC::cToolRegion::SetSelectedRegionUnit` `Start(+0xAEC[idx])` call (`mov edx,[eax+0x8]; push 0; call edx`).
+    ///
+    /// When a custom city profile is active, skips starting the `MetaParticle` selected ring whose
+    /// child `VE[129]` 4-Beam effect ignores `mScale = 4.0` and snaps the border back to `2×2`.
+    SetSelectedSkipChildBorder,
+    /// `SC::cToolRegion::RolloverRegionUnit` `Stop(+0xACC[idx])` call (`mov edx,[eax+0xC]; push 0; call edx`).
+    ///
+    /// Keeps the scaled direct 4-Beam base ring (`+0xACC`) visible while hovering on custom regions.
+    RolloverKeepBaseBorder,
+    /// `SC::cToolRegion::RolloverRegionUnit` `Start(+0xADC[idx])` call (`mov eax,[edx+0x8]; push 0; call eax`).
+    ///
+    /// Skips the `MetaParticle` hover ring whose child `VE[127]` renders at `2×2` on custom regions.
+    RolloverSkipChildBorder,
+    /// `SC::cToolRegion::SetSelectedRegionUnit` free entry seam (RVA `0x004C_E370`).
+    ///
+    /// Exposed read-only through `SdHostHooksV1` so `Simoder-Diagnostics` can inspect `cToolRegion`
+    /// fields (`mState`, `mSelectedIndex`, `mRegionUnitBounds`, `mRegionBorderEffectIds`) without
+    /// modifying game behavior or keeping diagnostic logs inside `Simoder`.
+    ToolRegionSetSelectedRegionUnit,
+    /// `SC::cToolRegion::CreateRegionUnitBorderEffects` free entry seam (RVA `0x004C_F2A0`).
+    ///
+    /// Exposed read-only through `SdHostHooksV1` so `Simoder-Diagnostics` can inspect how many
+    /// region-unit bounds and effect IDs were populated on load.
+    ToolRegionCreateBorderEffects,
     /// `cTerrainGfx` `physicsFace` push (`[edi+0x44]` in `10.3.6.0`).
     TerrainPhysicsFace,
     /// `UpdatePhysicsMap` (`idiv` on `physicsFace / ecoSide` and `controlMap / physicsFace`).
@@ -286,6 +323,20 @@ pub enum RegionSeam {
     CombineEcomapsForActiveLayer,
     /// `SC::cCameraControllerGlide` target constraint (`0.996f` scale at `+0x89`).
     CameraConstrainTarget,
+    /// `SC::cGameCameraBaseModule::Update(float dt)` entry (`ret 4`, RVA `0x0038_C220`).
+    /// Applies generic optional zoom distance (`+0x224`) and pitch (`+0x264`/`+0x274`) curve
+    /// endpoint overrides published via the camera host primitive, restoring retail endpoints on reset.
+    CameraBaseUpdate,
+    /// `cTextureManager::CreateTexture` entry (`ret 0x20`, RVA `0x000F_8C20`, 8 stack args).
+    /// Exposes the active resource tag (`arg1`) while D3D9 `CreateTexture` runs so host observers
+    /// can bind exact render targets (e.g. `controlMapRT` `0x092CFE28`) without size guessing.
+    TextureManagerCreate,
+    /// `cTerrainHeightMap::UpdateHeightMapRel` entry (`ret 0x14`, RVA `0x0080_8060`, 5 stack args).
+    /// Captures the exact live `[hm+0x38]` `IDirect3DSurface9*` bound during the pass and replays
+    /// any pending normalized height override synchronously right before terrain mesh VS draws.
+    UpdateHeightMapRel,
+    /// `cTerrainHeightMap::UpdateHeightMapAbs` entry (`ret 0x10`, RVA `0x0080_7E80`, 4 stack args).
+    UpdateHeightMapAbs,
     /// `d3dx9_43!D3DXCompileShader` call inside the runtime vertex-compiler wrapper
     /// (RVA `0x0002_2DD4`, VA `0x0042_2DD4`; retail bytes `E8 07 4A 67 00` -> thunk `0x00A9_77E0`).
     ///
@@ -497,6 +548,8 @@ impl RegionSeam {
                 | Self::ZoningGridParcelQuery
                 | Self::SendRegionLoadResult
                 | Self::EndRegionLoad
+                | Self::ToolRegionSetSelectedRegionUnit
+                | Self::ToolRegionCreateBorderEffects
         )
     }
 
@@ -555,6 +608,37 @@ impl RegionSeam {
                 &[
                     0xD9, 0x07, 0xD9, 0x9E, 0x34, 0x04, 0x00, 0x00, 0x83, 0xC4, 0x0C,
                 ],
+            ),
+            Self::CrubeBasePlayArea => (
+                0x004C_F6E2,
+                &[
+                    0x8B, 0x4F, 0x14, 0x8B, 0x11, 0x8B, 0x82, 0xAC, 0x00, 0x00, 0x00, 0xFF, 0xD0,
+                ],
+            ),
+            Self::SetSelectedKeepBaseBorder => (
+                0x004C_E486,
+                &[0x8B, 0x50, 0x0C, 0x6A, 0x00, 0xFF, 0xD2],
+            ),
+            Self::SetSelectedSkipChildBorder => (
+                0x004C_E4B6,
+                &[0x8B, 0x50, 0x08, 0x6A, 0x00, 0xFF, 0xD2],
+            ),
+            Self::RolloverKeepBaseBorder => (
+                0x004C_E5E9,
+                &[0x8B, 0x50, 0x0C, 0x6A, 0x00, 0xFF, 0xD2],
+            ),
+            Self::RolloverSkipChildBorder => (
+                0x004C_E601,
+                &[0x8B, 0x42, 0x08, 0x6A, 0x00, 0xFF, 0xD0],
+            ),
+            // `SC::cToolRegion::SetSelectedRegionUnit`: `mov eax, fs:[0]` (6 bytes, live-verified).
+            Self::ToolRegionSetSelectedRegionUnit => {
+                (0x004C_E370, &[0x64, 0xA1, 0x00, 0x00, 0x00, 0x00])
+            }
+            // `SC::cToolRegion::CreateRegionUnitBorderEffects`: `push -1; push 0xC554CB` (7 bytes, live-verified).
+            Self::ToolRegionCreateBorderEffects => (
+                0x004C_F2A0,
+                &[0x6A, 0xFF, 0x68, 0xCB, 0x54, 0xC5, 0x00],
             ),
             Self::TerrainPhysicsFace => (
                 0x007F_7BC9,
@@ -676,6 +760,21 @@ impl RegionSeam {
                 0x0025_B019,
                 &[0xF3, 0x0F, 0x10, 0x1D, 0x28, 0x33, 0xD2, 0x00],
             ),
+            // `cGameCameraBaseModule::Update(float)`: `sub esp, 0Ch; push esi; mov esi, ecx`
+            // (RVA 0x0038_C220, live VA 0x0078_C220, `ret 0x04`).
+            Self::CameraBaseUpdate => (0x0038_C220, &[0x83, 0xEC, 0x0C, 0x56, 0x8B, 0xF1]),
+            // `cTextureManager::CreateTexture`: `push ebx; mov ebx,[esp+1Ch]; push esi; mov esi,ecx`
+            // (RVA 0x000F_8C20, live VA 0x004F_8C20, `ret 0x20`).
+            Self::TextureManagerCreate => (
+                0x000F_8C20,
+                &[0x53, 0x8B, 0x5C, 0x24, 0x1C, 0x56, 0x8B, 0xF1],
+            ),
+            // `cTerrainHeightMap::UpdateHeightMapRel`: `push -1; push 0x00C5AAF1`
+            // (RVA 0x0080_8060, live VA 0x00C0_8060, `ret 0x14`).
+            Self::UpdateHeightMapRel => (0x0080_8060, &[0x6A, 0xFF, 0x68, 0xF1, 0xAA, 0xC5, 0x00]),
+            // `cTerrainHeightMap::UpdateHeightMapAbs`: `push -1; push 0x00C5AAC6`
+            // (RVA 0x0080_7E80, live VA 0x00C0_7E80, `ret 0x10`).
+            Self::UpdateHeightMapAbs => (0x0080_7E80, &[0x6A, 0xFF, 0x68, 0xC6, 0xAA, 0xC5, 0x00]),
             Self::D3dxCompileShader => (0x0002_2DD4, &[0xE8, 0x07, 0x4A, 0x67, 0x00]),
             // Terrain RenderScript graph initializer prologue: `mov eax,[esp+4]; push esi;
             // mov esi,ecx; mov [esi+0Ch],eax` (RVA 0x0080_27C0, live VA 0x00C0_27C0).
@@ -796,6 +895,8 @@ impl RegionSeam {
             // `SC::cGameAppMode::EndRegionLoad` is `thiscall` with two `u32` arguments
             // (`ret 8`) and a 32-bit result, verified by the shipped observer detour.
             Self::EndRegionLoad => SeamAbi::ThiscallEax { stack_args: 8 },
+            Self::ToolRegionSetSelectedRegionUnit => SeamAbi::ThiscallVoid { stack_args: 4 },
+            Self::ToolRegionCreateBorderEffects => SeamAbi::ThiscallVoid { stack_args: 0 },
             _ => SeamAbi::Unknown,
         }
     }
@@ -844,8 +945,17 @@ pub const PATCHED_SEAMS: &[RegionSeam] = &[
     RegionSeam::RegionDecalTransformScale,
     RegionSeam::FlatteningSlot730,
     RegionSeam::CameraConstrainTarget,
+    RegionSeam::CameraBaseUpdate,
+    RegionSeam::TextureManagerCreate,
+    RegionSeam::UpdateHeightMapRel,
+    RegionSeam::UpdateHeightMapAbs,
     RegionSeam::EcoGameGrid,
     RegionSeam::EcoGameBounds,
+    RegionSeam::CrubeBasePlayArea,
+    RegionSeam::SetSelectedKeepBaseBorder,
+    RegionSeam::SetSelectedSkipChildBorder,
+    RegionSeam::RolloverKeepBaseBorder,
+    RegionSeam::RolloverSkipChildBorder,
     RegionSeam::TerrainPhysicsFace,
     RegionSeam::CollisionAddTerrain,
     RegionSeam::BuildMapBlockingF0Reader,

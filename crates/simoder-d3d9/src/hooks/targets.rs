@@ -15,7 +15,7 @@ use std::str::FromStr;
 use crate::hooks::domains::clock::ClockSeam;
 use crate::hooks::domains::region::RegionSeam;
 use crate::hooks::domains::traffic::TrafficSeam;
-use crate::hooks::layout::ZONING_GRID_LAYOUT;
+use crate::hooks::layout::{TOOL_REGION_LAYOUT, ZONING_GRID_LAYOUT};
 use crate::hooks::spec::InstallKind;
 use crate::hooks::types::{EngineSeam, HookKind};
 
@@ -85,6 +85,12 @@ pub mod ids {
     pub const END_REGION_LOAD: TargetId = TargetId::new("cGameAppMode.EndRegionLoad");
     /// UpdatePhysicsMap (free entry seam).
     pub const UPDATE_PHYSICS_MAP: TargetId = TargetId::new("region.UpdatePhysicsMap");
+    /// SC::cToolRegion::SetSelectedRegionUnit (free read-only diagnostic entry seam).
+    pub const TOOL_REGION_SET_SELECTED: TargetId =
+        TargetId::new("cToolRegion.SetSelectedRegionUnit");
+    /// SC::cToolRegion::CreateRegionUnitBorderEffects (free read-only diagnostic entry seam).
+    pub const TOOL_REGION_CREATE_BORDER_EFFECTS: TargetId =
+        TargetId::new("cToolRegion.CreateRegionUnitBorderEffects");
     /// cTerrainGfx vertical max-scale setter (verified anchor, loader-only).
     pub const TERRAIN_MAX_SCALE_SETTER: TargetId = TargetId::new("region.TerrainMaxScaleSetter");
     /// cTransportVehicle::DtUpdate (vtable slot 8).

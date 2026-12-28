@@ -74,6 +74,7 @@ fn luau_vm_settings_round_trip_and_isolation_impl() {
     let mod_a = luau_settings_def(
         "mod.luau.a",
         r#"
+            local tick_step = 0
             return {
                 onEnable = function()
                     if simoder.settings.version ~= 1 then
@@ -88,10 +89,14 @@ fn luau_vm_settings_round_trip_and_isolation_impl() {
                         gain = 1.5,
                         nested = { mode = "fast" },
                     })
-                    simoder.settings.patch({ gain = 2.5 })
                 end,
                 onTick = function(_)
-                    simoder.settings.reset()
+                    tick_step = tick_step + 1
+                    if tick_step == 1 then
+                        simoder.settings.patch({ gain = 2.5 })
+                    elseif tick_step == 2 then
+                        simoder.settings.reset()
+                    end
                 end,
             }
         "#,
@@ -123,13 +128,17 @@ fn luau_vm_settings_round_trip_and_isolation_impl() {
         .unwrap();
     scheduler.commit_staged(&gen_b).unwrap();
 
-    let loaded_a = simoder_formats::load_mod_settings(dir.path(), "mod.luau.a", None).unwrap();
+    let after_set_a = simoder_formats::load_mod_settings(dir.path(), "mod.luau.a", None).unwrap();
     assert!(
-        loaded_a.exists,
-        "expected mod.luau.a settings document on disk"
+        after_set_a.exists,
+        "expected mod.luau.a settings document on disk after set"
     );
-    assert_eq!(loaded_a.values["gain"], serde_json::json!(2.5));
-    assert_eq!(loaded_a.values["nested"]["mode"], serde_json::json!("fast"));
+    assert_eq!(after_set_a.values["enabled"], serde_json::json!(true));
+    assert_eq!(after_set_a.values["gain"], serde_json::json!(1.5));
+    assert_eq!(
+        after_set_a.values["nested"]["mode"],
+        serde_json::json!("fast")
+    );
 
     let loaded_b = simoder_formats::load_mod_settings(dir.path(), "mod.luau.b", None).unwrap();
     assert!(
@@ -139,11 +148,35 @@ fn luau_vm_settings_round_trip_and_isolation_impl() {
     assert_eq!(loaded_b.values["tag"], serde_json::json!("b"));
 
     let mut sink = RecordingTickSink::new();
-    let report = scheduler.tick_cycle(Instant::now(), SimulationClockSample::NoCity, &mut sink);
+    let patch_report = scheduler.tick_cycle(Instant::now(), SimulationClockSample::NoCity, &mut sink);
     assert!(
-        report.faulted_mods.is_empty(),
-        "unexpected faults: {:?}",
-        report.faulted_mods
+        patch_report.faulted_mods.is_empty(),
+        "unexpected faults during patch tick: {:?}",
+        patch_report.faulted_mods
+    );
+
+    let loaded_a = simoder_formats::load_mod_settings(dir.path(), "mod.luau.a", None).unwrap();
+    assert!(
+        loaded_a.exists,
+        "expected mod.luau.a settings document on disk after patch"
+    );
+    assert_eq!(loaded_a.values["enabled"], serde_json::json!(true));
+    assert_eq!(loaded_a.values["gain"], serde_json::json!(2.5));
+    assert_eq!(loaded_a.values["nested"]["mode"], serde_json::json!("fast"));
+
+    let after_patch_b =
+        simoder_formats::load_mod_settings(dir.path(), "mod.luau.b", None).unwrap();
+    assert!(
+        after_patch_b.exists,
+        "expected mod.luau.b settings preserved after mod.luau.a patch"
+    );
+    assert_eq!(after_patch_b.values["tag"], serde_json::json!("b"));
+
+    let reset_report = scheduler.tick_cycle(Instant::now(), SimulationClockSample::NoCity, &mut sink);
+    assert!(
+        reset_report.faulted_mods.is_empty(),
+        "unexpected faults during reset tick: {:?}",
+        reset_report.faulted_mods
     );
 
     let after_reset_a = simoder_formats::load_mod_settings(dir.path(), "mod.luau.a", None).unwrap();
@@ -172,16 +205,21 @@ fn js_vm_settings_round_trip_and_isolation_impl() {
     let mod_a = js_settings_def(
         "mod.js.a",
         r#"
+        let tickStep = 0;
         module.exports = {
             onEnable() {
                 if (simoder.settings.version !== 1) throw new Error("expected settings version 1");
                 const initial = simoder.settings.get();
                 if (Object.keys(initial).length !== 0) throw new Error("expected empty initial settings");
                 simoder.settings.set({ enabled: true, gain: 1.5, nested: { mode: "fast" }, dropMe: 1 });
-                simoder.settings.patch({ gain: 2.5, dropMe: null });
             },
             onTick() {
-                simoder.settings.reset();
+                tickStep += 1;
+                if (tickStep === 1) {
+                    simoder.settings.patch({ gain: 2.5, dropMe: null });
+                } else if (tickStep === 2) {
+                    simoder.settings.reset();
+                }
             }
         };
         "#,
@@ -211,17 +249,18 @@ fn js_vm_settings_round_trip_and_isolation_impl() {
         .unwrap();
     scheduler.commit_staged(&gen_b).unwrap();
 
-    let loaded_a = simoder_formats::load_mod_settings(dir.path(), "mod.js.a", None).unwrap();
+    let after_set_a = simoder_formats::load_mod_settings(dir.path(), "mod.js.a", None).unwrap();
     assert!(
-        loaded_a.exists,
-        "expected mod.js.a settings document on disk"
+        after_set_a.exists,
+        "expected mod.js.a settings document on disk after set"
     );
-    assert_eq!(loaded_a.values["gain"], serde_json::json!(2.5));
-    assert_eq!(loaded_a.values["nested"]["mode"], serde_json::json!("fast"));
-    assert!(
-        loaded_a.values.get("dropMe").is_none(),
-        "expected null patch to remove key"
+    assert_eq!(after_set_a.values["enabled"], serde_json::json!(true));
+    assert_eq!(after_set_a.values["gain"], serde_json::json!(1.5));
+    assert_eq!(
+        after_set_a.values["nested"]["mode"],
+        serde_json::json!("fast")
     );
+    assert_eq!(after_set_a.values["dropMe"], serde_json::json!(1));
 
     let loaded_b = simoder_formats::load_mod_settings(dir.path(), "mod.js.b", None).unwrap();
     assert!(
@@ -231,11 +270,38 @@ fn js_vm_settings_round_trip_and_isolation_impl() {
     assert_eq!(loaded_b.values["tag"], serde_json::json!("b"));
 
     let mut sink = RecordingTickSink::new();
-    let report = scheduler.tick_cycle(Instant::now(), SimulationClockSample::NoCity, &mut sink);
+    let patch_report = scheduler.tick_cycle(Instant::now(), SimulationClockSample::NoCity, &mut sink);
     assert!(
-        report.faulted_mods.is_empty(),
-        "unexpected faults: {:?}",
-        report.faulted_mods
+        patch_report.faulted_mods.is_empty(),
+        "unexpected faults during patch tick: {:?}",
+        patch_report.faulted_mods
+    );
+
+    let loaded_a = simoder_formats::load_mod_settings(dir.path(), "mod.js.a", None).unwrap();
+    assert!(
+        loaded_a.exists,
+        "expected mod.js.a settings document on disk after patch"
+    );
+    assert_eq!(loaded_a.values["enabled"], serde_json::json!(true));
+    assert_eq!(loaded_a.values["gain"], serde_json::json!(2.5));
+    assert_eq!(loaded_a.values["nested"]["mode"], serde_json::json!("fast"));
+    assert!(
+        loaded_a.values.get("dropMe").is_none(),
+        "expected null patch to remove key"
+    );
+
+    let after_patch_b = simoder_formats::load_mod_settings(dir.path(), "mod.js.b", None).unwrap();
+    assert!(
+        after_patch_b.exists,
+        "expected mod.js.b settings preserved after mod.js.a patch"
+    );
+    assert_eq!(after_patch_b.values["tag"], serde_json::json!("b"));
+
+    let reset_report = scheduler.tick_cycle(Instant::now(), SimulationClockSample::NoCity, &mut sink);
+    assert!(
+        reset_report.faulted_mods.is_empty(),
+        "unexpected faults during reset tick: {:?}",
+        reset_report.faulted_mods
     );
 
     let after_reset_a = simoder_formats::load_mod_settings(dir.path(), "mod.js.a", None).unwrap();

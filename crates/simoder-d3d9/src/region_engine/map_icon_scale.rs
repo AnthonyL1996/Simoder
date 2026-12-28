@@ -14,21 +14,22 @@
 //! static factory `simcity.cMyGamesUIHandler.DrawRegionMap` and patches only map instances whose
 //! template name has a footprint row (`CreateCityIcon`):
 //!
-//! - a marker whose width and height footprints are both at or below the vanilla
-//!   `0.125` fraction (2 km in a 16 km region) keeps the retail `100x64` marker untouched
-//!   (retail art, full opacity, no hover or selection behaviour), as decided by the Product Owner;
-//! - otherwise (either axis above `0.125`) every footprint row gives the city's real width and
-//!   height fractions of the region (`city.widthMeters / region.widthMeters`,
+//! - every footprint row with a positive width and height fraction gives the city's real width
+//!   and height fractions of the region (`city.widthMeters / region.widthMeters`,
 //!   `city.heightMeters / region.heightMeters`); the marker target is
 //!   `round(mTargetWidth * widthFraction)` by `round(mTargetHeight * heightFraction)`, per axis,
-//!   with no retail anchor or floor on those axes: an 8 km city in an 8 km region covers 100% of
+//!   with no retail anchor, floor or `0.125` cutoff: an 8 km city in an 8 km region covers 100% of
 //!   the `1000x562` map target (`1000x562`), in a 16 km region 50% (`500x281`), in a 32 km
-//!   region 25% (`250x141`); a 2 km city in an 8 km region (25%) is `250x141`; a mixed
+//!   region 25% (`250x141`); a 4 km city in a 32 km region (12.5%) is `125x70`; a 2 km city in a
+//!   32 km region (6.25%) is `63x35`; a 2 km city in an 8 km region (25%) is `250x141`; a mixed
 //!   `0.125 x 0.5` footprint is `125x281`. The effective target is `mTargetWidth`/`mTargetHeight`,
 //!   falling back to `mIsoTemplateWidth`/`mIsoTemplateHeight` (1280x720) when the map target is
-//!   missing;
-//! - a zero footprint on either axis (or no positive effective target) also keeps the retail
-//!   `100x64` marker and does not apply custom art, opacity or selection behaviour;
+//!   missing. A small positive footprint is never treated as vanilla: the 2026-12-22 `0.125`
+//!   cutoff left a 4 km city in a 32 km region (`0.125`) and a 2 km city (`0.0625`) at the same
+//!   retail `100x64` size, so the 32 km Poznań claim map drew the 4x4 Swarzędz plate identical to
+//!   the 2x2 Suchy Las/Komorniki plates (PO report, 2026-12-25; the cutoff was removed);
+//! - a zero footprint on either axis (or no positive effective target) keeps the retail `100x64`
+//!   marker and does not apply custom art, opacity or selection behaviour;
 //! - retail templates (no footprint row) are never patched.
 //!
 //! For a region-filling icon (`fraction >= 1.0` on both axes) the image is shifted down by the
@@ -49,9 +50,9 @@
 //!
 //! Great Works cylinder icons (`map-icon-greatworks`) remain at their retail size.
 //!
-//! For scaled custom markers (either axis above the vanilla 0.125 threshold) the adapter does not
-//! stretch the 140x90 retail rasters: it points the hidden marker image at host-owned
-//! high-resolution PNG resources mounted with the custom region packages ([`super::map_icon_art`]):
+//! For custom markers (a positive width and height footprint) the adapter does not stretch the
+//! 140x90 retail rasters: it points the hidden marker image at host-owned high-resolution PNG
+//! resources mounted with the custom region packages ([`super::map_icon_art`]):
 //!
 //! - claimed marker, city extent above 4096 m (`8k`/large) -> `simoder-map-icon-city-claimed-8k`
 //!   (dense 45-block artwork);
@@ -92,13 +93,10 @@ use serde_json::{Map, Value, json};
 use super::claim_ratings::ClaimTemplateRecord;
 use super::map_icon_art::{CLAIMED_4X4_RESOURCE, CLAIMED_8K_RESOURCE, NEW_UPSCALED_RESOURCE};
 
-/// Vanilla footprint threshold (retail 2048 m city in a 16384 m region): a marker whose width
-/// and height footprints are both at or below this value keeps the retail `100x64` marker
-/// as decided by the Product Owner; above it the marker is scaled proportionally to the real footprint.
-pub const VANILLA_CITY_FOOTPRINT_FRACTION: f64 = 0.125;
-
 /// Largest city extent (metres) that uses the compact `4x4` claimed icon; larger cities use the
 /// dense `8k` artwork. 4096 m covers the 4 km and 2 km city classes; 8192 m and above are dense.
+/// The extent only selects the artwork variant; it never changes the proportional marker size
+/// ([`city_footprint`] and the module header own the sizing rule).
 pub const COMPACT_CITY_ICON_MAX_EXTENT_METERS: u32 = 4096;
 
 /// Idle opacity of a custom map-icon image (0.45 = 45% visible, 55% transparent) so the city
@@ -178,7 +176,7 @@ pub fn footprints_json(templates: &[ClaimTemplateRecord]) -> Value {
 
 /// ES5 statements defining `simoderIconFootprints`, `simoderIconArt`, `simoderIconArtAvailable`,
 /// `simoderIconIdleOpacity`, `simoderIconHoverOpacity`, `simoderIconSelectedOpacity`,
-/// `simoderIconOpacityLerpMs`, `simoderIconTarget`, `simoderIconScaleNeeded`, `simoderIconArtPath`, `simoderIconImage`,
+/// `simoderIconOpacityLerpMs`, `simoderIconTarget`, `simoderIconArtPath`, `simoderIconImage`,
 /// `simoderIconFade`, `simoderBindIconHover`, `simoderIconFind`, `simoderIconRestore`,
 /// `simoderIconSelect`, `simoderStyleZoom`, `simoderMapIconScale` and
 /// `simoderInstallMapIconScale(g)`.
@@ -188,9 +186,10 @@ pub fn footprints_json(templates: &[ClaimTemplateRecord]) -> Value {
 /// idempotent (`DrawRegionMap.__simoderMapIconScale` and `map.__simoderMapIconScale`), updates
 /// `simcity.__simoderMapIconFootprints` on re-evaluation and redraws already-patched custom maps,
 /// and does not throw when the factory, a template row, a city uid, the hidden image element or
-/// the effective map target is missing/non-positive; those cases, a zero footprint on either
-/// axis and a footprint at or below [`VANILLA_CITY_FOOTPRINT_FRACTION`] on both axes keep the
-/// retail 100x64 marker.
+/// the effective map target is missing/non-positive; those cases and a zero footprint on either
+/// axis keep the retail 100x64 marker. Every positive width and height footprint is sized in exact
+/// proportion to the real city/region fractions on both axes (no `0.125` cutoff, see the module
+/// header).
 ///
 /// [`install_script`] advertises the mounted host icon overlay; [`install_script_with_art`] takes
 /// the bridge's availability flag so a failed host-overlay mount falls back to retail art instead
@@ -204,7 +203,6 @@ pub fn install_script(templates: &[ClaimTemplateRecord]) -> String {
 pub fn install_script_with_art(templates: &[ClaimTemplateRecord], art_available: bool) -> String {
     let footprints = script_json(&footprints_json(templates));
     let art_available = if art_available { "true" } else { "false" };
-    let vanilla = VANILLA_CITY_FOOTPRINT_FRACTION.to_string();
     let template = concat!(
         r#"var simoderIconFootprints=__FOOTPRINTS__;"#,
         r#"var simoderIconArt={claimed8k:"__ART_8K__",claimed4x4:"__ART_4X4__",newUpscaled:"__ART_NEW__"};var simoderIconArtAvailable=__ART_AVAILABLE__;"#,
@@ -212,8 +210,6 @@ pub fn install_script_with_art(templates: &[ClaimTemplateRecord], art_available:
         r#"var simoderIconTarget=function(frac,target){"#,
         r#"if(typeof frac!=="number"||!isFinite(frac)||frac<=0||!(target>0))return 0;"#,
         r#"if(frac>1)frac=1;var v=Math.round(target*frac);return v>0?v:1;};"#,
-        r#"var simoderIconScaleNeeded=function(fp){"#,
-        r#"return !!(fp&&((fp[0]>__VANILLA__)||(fp[1]>__VANILLA__)));};"#,
         r#"var simoderIconArtPath=function(name,fp,os){try{"#,
         r#"var base="",art="";"#,
         r#"if(name==="map-icon-city-claimed"){base="map-icon-city-claimed";art=(fp&&fp[2]===1)?simoderIconArt.claimed4x4:simoderIconArt.claimed8k;}"#,
@@ -245,7 +241,7 @@ pub fn install_script_with_art(templates: &[ClaimTemplateRecord], art_available:
         r#"if(img){"#,
         r#"var tw=this.mTargetWidth||this.mIsoTemplateWidth,th=this.mTargetHeight||this.mIsoTemplateHeight;"#,
         r#"var nw=simoderIconTarget(fp[0],tw),nh=simoderIconTarget(fp[1],th);"#,
-        r#"if(nw>0&&nh>0&&simoderIconScaleNeeded(fp)){"#,
+        r#"if(nw>0&&nh>0){"#,
         r#"var ow=img.width,oh=img.height,os=img.src,ua="";"#,
         r#"if(simoderIconArtAvailable&&(!g||g.__simoderMapIconArt!==false))ua=simoderIconArtPath(name,fp,os);"#,
         r#"if(ua){try{img.src=ua;}catch(ignore){ua="";}}"#,
@@ -268,7 +264,6 @@ pub fn install_script_with_art(templates: &[ClaimTemplateRecord], art_available:
         r#"}catch(ignore){}};"#,
     );
     template
-        .replace("__VANILLA__", &vanilla)
         .replace("__ART_8K__", CLAIMED_8K_RESOURCE)
         .replace("__ART_4X4__", CLAIMED_4X4_RESOURCE)
         .replace("__ART_NEW__", NEW_UPSCALED_RESOURCE)
@@ -487,6 +482,8 @@ mod tests {
         assert_eq!(city_footprint(8192, 8192, 8192, 8192), (1.0, 1.0));
         assert_eq!(city_footprint(8192, 8192, 16384, 16384), (0.5, 0.5));
         assert_eq!(city_footprint(8192, 8192, 32768, 32768), (0.25, 0.25));
+        assert_eq!(city_footprint(4096, 4096, 32768, 32768), (0.125, 0.125));
+        assert_eq!(city_footprint(2048, 2048, 32768, 32768), (0.0625, 0.0625));
         assert_eq!(city_footprint(4096, 4096, 8192, 8192), (0.5, 0.5));
         assert_eq!(city_footprint(8192, 8192, 16384, 8192), (0.5, 1.0));
         assert_eq!(city_footprint(8192, 8192, 0, 0), (0.0, 0.0));
@@ -550,11 +547,11 @@ mod tests {
         assert_eq!(
             result,
             concat!(
-                "[[[100,64],[500,281],[250,141],[100,64],[500,141],[100,64],[100,64],[100,64],[125,281]],",
-                "[\"Graphics/RegionMaps/map-icon-city-claimed.png\",",
+                "[[[125,70],[500,281],[250,141],[63,35],[500,141],[100,64],[100,64],[100,64],[125,281]],",
+                "[\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
                 "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
                 "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
-                "\"Graphics/RegionMaps/map-icon-city-claimed.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
                 "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
                 "\"Graphics/RegionMaps/map-icon-city-claimed.png\",",
                 "\"Graphics/RegionMaps/map-icon-city-claimed.png\",",
@@ -562,6 +559,86 @@ mod tests {
                 "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\"],",
                 "100,64,\"Graphics/RegionMaps/map-icon-city-claimed.png\"]"
             )
+        );
+    }
+
+    #[test]
+    fn poznan_32km_claim_map_plates_are_proportional_for_8k_4x4_and_2x2_cities() {
+        // The Poznań region is 32 km wide with one 8 km, two 4 km and two 2 km cities (ADR-0004
+        // fractions 0.25, 0.125 and 0.0625). On the 1000x562 claim map target the 4x4 plate must
+        // be twice the linear size of the 2x2 plate (125x70 vs 63x35, rounded) and the 8x8 plate
+        // the largest (250x141); the 4x4 city sits exactly on the old 0.125 retail-fallback cut,
+        // so a surviving cutoff would draw Swarzędz/Luboń identical to Suchy Las/Komorniki.
+        assert_eq!(city_footprint(8192, 8192, 32768, 32768), (0.25, 0.25));
+        assert_eq!(city_footprint(4096, 4096, 32768, 32768), (0.125, 0.125));
+        assert_eq!(city_footprint(2048, 2048, 32768, 32768), (0.0625, 0.0625));
+        let snippet = install_script(&[template_with_extent(
+            "poznan",
+            &[
+                (1, 0.25, 0.25, 8192),
+                (2, 0.125, 0.125, 4096),
+                (3, 0.125, 0.125, 4096),
+                (4, 0.0625, 0.0625, 2048),
+                (5, 0.0625, 0.0625, 2048),
+            ],
+        )]);
+        let call = r#"
+            (function () {
+                var m = simcity.cMyGamesUIHandler.DrawRegionMap("poznan");
+                var uids = [1, 2, 3, 4, 5], claimed = [], unclaimed = [];
+                for (var i = 0; i < uids.length; i++) claimed.push(m.CreateCityIcon("map-icon-city-claimed", { uid: uids[i] }, i));
+                var claimedSrc = seenSrc.slice(seenSrc.length - 5);
+                for (var j = 0; j < uids.length; j++) unclaimed.push(m.CreateCityIcon("map-icon-city-new", { uid: uids[j] }, j));
+                var unclaimedSrc = seenSrc.slice(seenSrc.length - 5);
+                return JSON.stringify([claimed, claimedSrc, unclaimed, unclaimedSrc, hidden["map-icon-city-claimed"].width, hidden["map-icon-city-claimed"].height, hidden["map-icon-city-new"].src]);
+            })()
+        "#;
+        assert_eq!(
+            run_install(&snippet, HARNESS, call),
+            concat!(
+                "[[[250,141],[125,70],[125,70],[63,35],[63,35]],",
+                "[\"Graphics/RegionMaps/simoder-map-icon-city-claimed-8k.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-claimed-4x4.png\"],",
+                "[[250,141],[125,70],[125,70],[63,35],[63,35]],",
+                "[\"Graphics/RegionMaps/simoder-map-icon-city-new-upscaled.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-new-upscaled.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-new-upscaled.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-new-upscaled.png\",",
+                "\"Graphics/RegionMaps/simoder-map-icon-city-new-upscaled.png\"],",
+                "100,64,\"Graphics/RegionMaps/map-icon-city-new.png\"]"
+            )
+        );
+    }
+
+    #[test]
+    fn claim_frame_1280x720_target_keeps_the_poznan_plates_proportional() {
+        // The claim-frame artwork is 1280x720 and is the effective target when the layout target
+        // is missing. The same 32 km fractions stay proportional there: 0.25 -> 320x180,
+        // 0.125 -> 160x90, 0.0625 -> 80x45 (4x4 still twice the linear size of 2x2).
+        let snippet = install_script(&[template_with_extent(
+            "poznan",
+            &[
+                (1, 0.25, 0.25, 8192),
+                (2, 0.125, 0.125, 4096),
+                (3, 0.0625, 0.0625, 2048),
+            ],
+        )]);
+        let call = r#"
+            (function () {
+                var m = simcity.cMyGamesUIHandler.DrawRegionMap("poznan");
+                m.mTargetWidth = 0; m.mTargetHeight = 0;
+                m.mIsoTemplateWidth = 1280; m.mIsoTemplateHeight = 720;
+                var sizes = [];
+                for (var i = 1; i <= 3; i++) sizes.push(m.CreateCityIcon("map-icon-city-claimed", { uid: i }, i - 1));
+                return JSON.stringify([sizes, m.mTargetWidth, m.mTargetHeight, m.mIsoTemplateWidth, m.mIsoTemplateHeight]);
+            })()
+        "#;
+        assert_eq!(
+            run_install(&snippet, HARNESS, call),
+            "[[[320,180],[160,90],[80,45]],0,0,1280,720]"
         );
     }
 
@@ -1400,7 +1477,7 @@ mod tests {
     }
 
     #[test]
-    fn vanilla_or_smaller_footprints_stay_retail_and_do_not_hide_on_selection() {
+    fn small_footprints_scale_and_hide_their_zoom_slice_on_selection() {
         let snippet = install_script(&[template(
             "superflat",
             &[(1, 0.125, 0.125), (2, 0.0625, 0.0625), (3, 0.25, 0.25)],
@@ -1435,9 +1512,9 @@ mod tests {
         assert_eq!(
             run_install(&snippet, HOVER_HARNESS, call),
             concat!(
-                "[[1,1,0.45,1],",
-                "[375,174,250,175],[1,false,false,true],",
-                "[375,174,250,175],[1,false],",
+                "[[0.45,0.45,0.45,3],",
+                "[437.5,226.5,125,70],[0,true,true,true],",
+                "[468.5,244,63,35],[0,true],",
                 "[375,191,250,141],[0,true],1,1]"
             )
         );

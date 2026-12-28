@@ -49,10 +49,14 @@
 //! them with authored mask words; the region state uses its own [`REGION_STATE_LAYER_VALUES`].
 //! Synthesized city states also replace the stock forest (`0`) / soil (`65534`) defaults with
 //! south-first layers derived from the authored region `eco.png` crop when it is present
-//! ([`CityEcoLayers`], [`city_state_maps_with_terrain_and_eco`]); without `eco.png` the stock
-//! values stay. EP1 Confluence-matched bootstrap states keep their retail forest/soil maps.
+//! ([`CityEcoLayers`], [`city_state_maps_with_terrain_and_eco`]); the same crop's groundwater lane
+//! supplies the water-table (`0x0F92DC56`) and static-water (`0xF99E6CEA`) EcoMaps so in-city
+//! grass `sqrt(soil × groundwater)` matches the region ED field. Without `eco.png` the stock
+//! values and authored water deposit masks stay. EP1 Confluence-matched bootstrap states keep
+//! their retail forest/soil/water maps.
 
 use crate::schema4::MAX_RASTER_WORD;
+use simoder_formats::symbol_dictionary::DEPOSIT_WATER_INSTANCE;
 
 /// Shipped EcoGame state header version.
 pub const STATE_VERSION: u32 = 17;
@@ -483,16 +487,20 @@ pub fn stock_layer_default(id: u32) -> i32 {
 ///
 /// Values are native **south-first** (`side²` words, row 0 = south edge) at the city's EcoMap side
 /// (`extent / 16`) and already in the `0..=65534` state scale: [`Self::forest`] is the south-first
-/// map for [`FOREST_STATE_LAYER_ID`] (`0x1D52BE3E`) and [`Self::soil`] the map for
-/// [`SOIL_STATE_LAYER_ID`] (`0x28F896A4`). Build it with
+/// map for [`FOREST_STATE_LAYER_ID`] (`0x1D52BE3E`), [`Self::soil`] the map for
+/// [`SOIL_STATE_LAYER_ID`] (`0x28F896A4`) and [`Self::groundwater`] the water-table map for
+/// [`DEPOSIT_WATER_INSTANCE`](simoder_formats::symbol_dictionary::DEPOSIT_WATER_INSTANCE)
+/// (`0x0F92DC56`, also mirrored into the static-water layer `0xF99E6CEA`). Build it with
 /// [`super::eco_state::city_eco_layers`] from the authored region `eco.png`; `None` keeps the
-/// stock city defaults (`forest = 0`, `soil = 65534`).
+/// stock city defaults (`forest = 0`, `soil = 65534`) and authored water deposit masks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CityEcoLayers {
     /// Native south-first forest values (`side²` words, `0..=65534`).
     pub forest: Vec<u16>,
     /// Native south-first soil values (`side²` words, `0..=65534`).
     pub soil: Vec<u16>,
+    /// Native south-first groundwater/water-table values (`side²` words, `0..=65534`).
+    pub groundwater: Vec<u16>,
 }
 
 /// Validate and convert one supplied `side²` layer of `0..=65534` words to state map values.
@@ -573,10 +581,13 @@ pub fn city_state_maps_with_terrain(
 ///
 /// `terrain` is handled exactly as in [`city_state_maps_with_terrain`] (south-first input written
 /// unchanged into the south-first terrain and water-depth layers). `eco` supplies native
-/// **south-first** forest ([`FOREST_STATE_LAYER_ID`]) and soil ([`SOIL_STATE_LAYER_ID`]) maps at `side` resolution
-/// — normally [`super::eco_state::city_eco_layers`] over the city's box in the authored region
-/// `eco.png`; `None` keeps the stock city defaults (`forest = 0`, `soil = 65534`). Water, deposit,
-/// static base and every other stock layer are unchanged.
+/// **south-first** forest ([`FOREST_STATE_LAYER_ID`]), soil ([`SOIL_STATE_LAYER_ID`]) and
+/// groundwater/water-table maps at `side` resolution — normally
+/// [`super::eco_state::city_eco_layers`] over the city's box in the authored region `eco.png`.
+/// The groundwater map overrides the water-table layer (`0x0F92DC56`, otherwise the authored water
+/// deposit mask) and its static-water mirror (`0xF99E6CEA`), so in-city grass tracks the region
+/// ED field; `None` keeps the stock city defaults (`forest = 0`, `soil = 65534`) and authored
+/// water deposit masks. Coal/ore/oil deposit masks and every other stock layer are unchanged.
 ///
 /// # Errors
 ///
@@ -646,6 +657,14 @@ pub fn city_state_maps_with_terrain_and_eco(
             && let Some(eco) = eco
         {
             state_layer_values(id, side, expected, &eco.soil)?
+        } else if (id == DEPOSIT_WATER_INSTANCE || id == STATIC_WATER_STATE_LAYER_ID)
+            && let Some(eco) = eco
+        {
+            // Groundwater/water-table follows the authored eco.png blue lane, the same single
+            // source as the region ED field and the forest/soil layers above; the authored water
+            // deposit mask still drives the claim-card rating, and keeps the state water layers
+            // when no eco.png is authored.
+            state_layer_values(id, side, expected, &eco.groundwater)?
         } else if id == STATIC_WATER_STATE_LAYER_ID
             && let Some(mask) = masks.water
         {
