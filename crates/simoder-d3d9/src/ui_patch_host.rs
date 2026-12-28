@@ -247,6 +247,9 @@ pub struct UiSyncReply {
     /// True when the active DOM view (e.g. Launcher) lacks native SimCity CSS stylesheets.
     #[serde(default)]
     pub needs_game_css: bool,
+    /// True when the active DOM view has not yet received raw `.layout` definitions.
+    #[serde(default)]
+    pub needs_game_layouts: bool,
     /// Raw game assets Base UI requests from the host for its own composition.
     #[serde(default)]
     pub game_assets_request_v1: Option<GameAssetsRequest>,
@@ -541,6 +544,36 @@ pub fn collect_referenced_game_layouts(
     let refs = collect_patch_layout_refs(patches);
     let requests: Vec<(String, String)> = refs.into_iter().map(|r| (r.clone(), r)).collect();
     collect_raw_layouts(&requests, &resolver)
+}
+
+/// Compute a deterministic key for the `.layout` reference scope needed by `(patches, reload_gen, game_view)`.
+///
+/// Avoids re-scanning `applicator.js` and re-serializing ~750 KiB of `RawGameLayouts` on ticks
+/// where the active patch layout references did not change.
+pub(crate) fn layout_scope_key(
+    patches: &[UiPatchDescriptor],
+    reload_gen: u64,
+    game_view: bool,
+) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    reload_gen.hash(&mut hasher);
+    game_view.hash(&mut hasher);
+    (!patches.is_empty()).hash(&mut hasher);
+    patches
+        .iter()
+        .any(|p| p.view == "ingame.options" && p.slot == "menu.actions")
+        .hash(&mut hasher);
+    patches
+        .iter()
+        .any(|p| p.view == "main.menu" && p.slot == "menu.actions")
+        .hash(&mut hasher);
+    for key in collect_patch_layout_refs(patches) {
+        key.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Bundle raw `.layout` resources for all references used by active patches, loading status and
@@ -966,6 +999,47 @@ mod layout_reference_tests {
         assert!(layouts.resources.contains_key("button-ref"));
         assert!(layouts.resources.contains_key("tray-ref"));
         assert!(!layouts.resources.contains_key("query"));
+    }
+
+    #[test]
+    fn layout_scope_key_ignores_non_layout_changes_and_omits_layouts_when_none() {
+        let make_patch = |active: bool, layout_ref: &str| -> UiPatchDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "patchId": "simoder.base.drawer-submenu-city-terraform",
+                "ownerModId": "simoder.base",
+                "ownerGeneration": 1,
+                "view": "ingame.hud",
+                "slot": "city.drawer",
+                "op": "append",
+                "node": {
+                    "kind": "tabs",
+                    "layoutRefs": [layout_ref],
+                    "items": [{ "id": "raise", "active": active }]
+                }
+            }))
+            .unwrap()
+        };
+        let p1 = make_patch(false, "Layouts/Palette/BuildingItemUI.js");
+        let p2 = make_patch(true, "Layouts/Palette/BuildingItemUI.js");
+        let p3 = make_patch(true, "Layouts/Palette/OtherItemUI.js");
+        assert_eq!(
+            layout_scope_key(&[p1.clone()], 1, true),
+            layout_scope_key(&[p2], 1, true)
+        );
+        assert_ne!(
+            layout_scope_key(&[p1.clone()], 1, true),
+            layout_scope_key(&[p1.clone()], 2, true)
+        );
+        assert_ne!(
+            layout_scope_key(&[p1.clone()], 1, true),
+            layout_scope_key(&[p3], 1, true)
+        );
+
+        let pkt = build_sync_packet_raw(1, 1, &[p1], BTreeMap::new(), None, None, None).unwrap();
+        assert!(!pkt.contains("gameLayoutsRaw"));
+        let reply: UiSyncReply =
+            serde_json::from_str(r#"{"ok":true,"needsGameLayouts":true}"#).unwrap();
+        assert!(reply.needs_game_layouts);
     }
 
     #[test]

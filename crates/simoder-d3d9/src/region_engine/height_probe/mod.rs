@@ -13,6 +13,7 @@ use parking_lot::{Condvar, Mutex};
 #[cfg(all(windows, target_arch = "x86", not(test)))]
 #[allow(unsafe_code)]
 mod live_x86;
+pub mod world_overlay;
 
 /// Water plane model identifier reported to MCP clients.
 pub const WATER_PLANE_MODEL: &str = "per-city-scalar";

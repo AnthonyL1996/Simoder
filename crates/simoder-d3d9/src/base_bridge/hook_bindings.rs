@@ -20,8 +20,9 @@ use crate::hooks::types::{
 
 use super::EngineOwner;
 use super::hook_luau::{
-    LIVE_SELF_TOKEN_KEY, active_frame, hook_record_table, lua_to_native, make_live_callback,
-    native_to_lua, parse_registration, resolve_arg_index, runtime_error, target_table,
+    LIVE_SELF_TOKEN_KEY, active_frame, hook_record_table, lua_to_native, make_builtin_callback,
+    make_live_callback, native_to_lua, parse_registration, resolve_arg_index, runtime_error,
+    target_table,
 };
 
 /// Where a capability's hook operations land.
@@ -103,7 +104,7 @@ fn registry_for(private: &Option<Arc<crate::hooks::HookRegistry>>) -> &crate::ho
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Validate one registration request, bind a live callback when possible, and install it.
+/// Validate one registration request, bind a live or built-in callback when possible, and install it.
 fn install_hook(
     lua: &Lua,
     host: &HookHost,
@@ -116,12 +117,28 @@ fn install_hook(
     key: String,
     priority: i32,
     handler: Option<Function>,
+    builtin: Option<(String, Option<f64>)>,
     require_handler: bool,
 ) -> mlua::Result<Table> {
     ensure_not_frozen(host)?;
     let target = resolve_target_or_seam(target_name).map_err(runtime_error)?;
     ensure_bootstrap_for_target(host, target)?;
-    if require_handler && handler.is_none() && target.is_callable() && kind != HookKind::Data {
+    if handler.is_some() && builtin.is_some() {
+        return Err(runtime_error(
+            "hook spec cannot set both 'handler' and 'builtin'",
+        ));
+    }
+    if kind == HookKind::Data && builtin.is_some() {
+        return Err(runtime_error(
+            "data hook does not accept a 'builtin' callback",
+        ));
+    }
+    if require_handler
+        && handler.is_none()
+        && builtin.is_none()
+        && target.is_callable()
+        && kind != HookKind::Data
+    {
         return Err(runtime_error(format!(
             "{kind} hook on target '{}' requires a callback function",
             target.id
@@ -129,6 +146,8 @@ fn install_hook(
     }
     let callback = if kind == HookKind::Data {
         None
+    } else if let Some((name, offset_seconds)) = builtin {
+        Some(make_builtin_callback(&name, target, offset_seconds)?)
     } else {
         make_live_callback(lua, live_lua, handler)?
     };
@@ -211,12 +230,18 @@ pub(super) fn build_hooks_api(
             let kind = HookKind::from_str(&kind_name)
                 .map_err(|_| runtime_error(format!("unknown hook kind '{kind_name}'")))?;
             let handler: Option<Function> = spec.get("handler")?;
+            let builtin: Option<String> = spec.get("builtin")?;
+            let offset_seconds: Option<f64> = spec.get("offsetSeconds")?;
             let key: Option<String> = spec.get("key")?;
             let priority: i32 = spec.get::<Option<i32>>("priority")?.unwrap_or(0);
             let target = resolve_target_or_seam(&name).map_err(runtime_error)?;
-            if kind == HookKind::Override && target.allow_block && handler.is_none() {
+            if kind == HookKind::Override
+                && target.allow_block
+                && handler.is_none()
+                && builtin.is_none()
+            {
                 return Err(runtime_error(format!(
-                    "override hook on target '{}' requires a 'handler' function",
+                    "override hook on target '{}' requires a 'handler' function or 'builtin' callback",
                     target.id
                 )));
             }
@@ -235,6 +260,7 @@ pub(super) fn build_hooks_api(
                 key,
                 priority,
                 handler,
+                builtin.map(|name| (name, offset_seconds)),
                 require_handler,
             )
         })?,
@@ -269,6 +295,7 @@ pub(super) fn build_hooks_api(
                 key,
                 priority,
                 Some(func),
+                None,
                 true,
             )
         })?;

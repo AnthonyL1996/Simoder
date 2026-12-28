@@ -1698,8 +1698,12 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
 
     static LAST_DEV_UI_VIEW: OnceLock<Mutex<(usize, String)>> = OnceLock::new();
     static LAST_BRIDGE_ERR: OnceLock<Mutex<Option<(String, u64, bool)>>> = OnceLock::new();
+    static CACHED_GAME_LAYOUTS: OnceLock<Mutex<Option<(u64, crate::ui_patch_host::RawGameLayouts)>>> =
+        OnceLock::new();
+    static LAST_SENT_LAYOUTS: OnceLock<Mutex<Option<(usize, u64)>>> = OnceLock::new();
     let mut view_changed = false;
     let mut pending_assets_request: Option<GameAssetsRequest> = None;
+    let mut needs_layouts_now = false;
 
     // Up to four passes cover Base's raw-asset handshake: request -> raw CSS/fonts -> asset request
     // -> raw assets + composed injection.
@@ -1736,9 +1740,23 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
         }
         let (revision, patches) = runtime.composed_ui_snapshot();
         set_modal_overlay_active(patches.iter().any(|p| p.slot == "modal.overlay"));
-        let game_layouts_raw = prepare_native_ui(&patches, &applicator_script, true, |r| {
-            runtime.resolve_game_layout(r)
-        });
+        let scope_key = crate::ui_patch_host::layout_scope_key(&patches, reload_gen, true);
+        let should_send_layouts = needs_layouts_now
+            || *LAST_SENT_LAYOUTS.get_or_init(|| Mutex::new(None)).lock()
+                != Some((hwnd, scope_key));
+        needs_layouts_now = false;
+        let game_layouts_opt = if should_send_layouts {
+            let mut cache = CACHED_GAME_LAYOUTS.get_or_init(|| Mutex::new(None)).lock();
+            if cache.as_ref().is_none_or(|(k, _)| *k != scope_key) {
+                let raw = prepare_native_ui(&patches, &applicator_script, true, |r| {
+                    runtime.resolve_game_layout(r)
+                });
+                *cache = Some((scope_key, raw));
+            }
+            cache.as_ref().map(|(_, raw)| raw.clone())
+        } else {
+            None
+        };
         let game_css_raw_owned = pending_assets_request
             .take()
             .and_then(|request| build_game_css_raw(&request));
@@ -1766,7 +1784,7 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
             &patches,
             ui_actions,
             game_css_raw_owned.as_ref(),
-            Some(&game_layouts_raw),
+            game_layouts_opt.as_ref(),
             claim_overlay.as_deref(),
         ) else {
             return;
@@ -2000,7 +2018,18 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
                     if let Some(request) = assets_request {
                         pending_assets_request = Some(request);
                     }
-                    if !has_events && !obs_changed && !needs_assets_now {
+                    if should_send_layouts {
+                        *LAST_SENT_LAYOUTS.get_or_init(|| Mutex::new(None)).lock() =
+                            Some((hwnd, scope_key));
+                    }
+                    if reply.needs_game_layouts {
+                        *LAST_SENT_LAYOUTS.get_or_init(|| Mutex::new(None)).lock() = None;
+                        needs_layouts_now = true;
+                    }
+                    if recovered || view_changed {
+                        *LAST_SENT_LAYOUTS.get_or_init(|| Mutex::new(None)).lock() = None;
+                    }
+                    if !has_events && !obs_changed && !needs_assets_now && !needs_layouts_now {
                         break;
                     }
                 }

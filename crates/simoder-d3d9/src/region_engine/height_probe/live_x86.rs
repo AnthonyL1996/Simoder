@@ -227,6 +227,199 @@ pub(super) fn raycast_cursor_world() -> Option<[f32; 3]> {
     (hit && target.iter().all(|v| v.is_finite())).then_some(target)
 }
 
+const TOOL_DRAW_PROLOGUES: &[(u32, &[u8])] = &[
+    // SP::cViewer::BeginUpdate (`__thiscall`, `ret`)
+    (0x0003_A370, &[0x51, 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xA4, 0x02]),
+    // SP::cViewer::EndUpdate (`__thiscall`, `ret`)
+    (0x0003_7CF0, &[0x8B, 0x89, 0xA4, 0x02, 0x00, 0x00]),
+    // GetMaterialManager (`__cdecl`, `ret`)
+    (0x0000_5D00, &[0xA1, 0x68, 0xFF, 0xE4, 0x00, 0xC3]),
+    // SC::cBufferDrawerV3C4::ctor 2-mat (`__thiscall`, `ret 0x10`)
+    (0x0039_37A0, &[0x8B, 0xC1, 0x8B, 0x4C, 0x24, 0x10, 0x33, 0xD2]),
+    // SC::cBufferDrawerV3C4::Begin (`__thiscall`, `ret`)
+    (0x0039_33F0, &[0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x14, 0x00, 0x8B]),
+    // SC::cBufferDrawer::GrabVertsAndIndices (`__thiscall`, `ret 0x10`)
+    (0x0039_34E0, &[0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1, 0x83, 0x7E]),
+    // SC::cBufferDrawer::Finished (`__thiscall`, `ret`)
+    (0x0039_3540, &[0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x7E]),
+];
+
+static TOOL_DRAW_MATCH: OnceLock<bool> = OnceLock::new();
+
+fn tool_draw_prologues_match(base: u32) -> bool {
+    *TOOL_DRAW_MATCH.get_or_init(|| {
+        TOOL_DRAW_PROLOGUES.iter().all(|(rva, expected)| {
+            let start = base.wrapping_add(*rva) as usize;
+            expected
+                .iter()
+                .enumerate()
+                .all(|(i, &byte)| read_struct::<u8>(start.wrapping_add(i)) == Some(byte))
+        })
+    })
+}
+
+/// Retail material keys used by `cToolPlop::Draw` for the 2-pass `cBufferDrawerV3C4` overlay.
+const TOOL_RING_MAT_A: u32 = 0x3194_509E;
+const TOOL_RING_MAT_B: u32 = 0x6A86_92A5;
+
+/// Submit one or more 3D `V3F_C4B` triangle-list batches using Spark's native
+/// `SC::cBufferDrawerV3C4` inside `SP::cViewer::BeginUpdate()` / `EndUpdate()`.
+///
+/// Must be called during `SC::cGraphicsGame::DrawLayer` for layer `0x0BB2_9132`.
+pub(super) fn draw_v3c4_batches(
+    viewers: usize,
+    stats: usize,
+    batches: &[(&[super::world_overlay::V3fC4b], &[u16])],
+) -> bool {
+    if viewers == 0 || stats == 0 || batches.is_empty() {
+        return false;
+    }
+    let Some(base) = main_module_base() else {
+        return false;
+    };
+    if !image_matches(base) || !tool_draw_prologues_match(base) {
+        return false;
+    }
+    let viewer = read_struct::<u32>(viewers).unwrap_or(0);
+    if viewer == 0 {
+        return false;
+    }
+
+    // SAFETY: All 7 RVAs and prologues passed `tool_draw_prologues_match(base)` for retail
+    // `SimCity.exe 10.3.6.0`, and we are on the render thread inside layer `0x0BB2_9132`.
+    unsafe {
+        let get_mat_mgr: unsafe extern "C" fn() -> u32 =
+            std::mem::transmute(base.wrapping_add(0x0000_5D00) as usize);
+        let mat_mgr = get_mat_mgr();
+        if mat_mgr == 0 {
+            return false;
+        }
+        let Some(mat_vt) = read_struct::<u32>(mat_mgr as usize) else {
+            return false;
+        };
+        if mat_vt == 0 {
+            return false;
+        }
+        let Some(lookup_va) = read_struct::<u32>(mat_vt.wrapping_add(0x30) as usize) else {
+            return false;
+        };
+        if lookup_va == 0 {
+            return false;
+        }
+        let lookup_mat: unsafe extern "thiscall" fn(usize, u32) -> u32 =
+            std::mem::transmute(lookup_va as usize);
+        let mat_a = lookup_mat(mat_mgr as usize, TOOL_RING_MAT_A);
+        let mat_b = lookup_mat(mat_mgr as usize, TOOL_RING_MAT_B);
+        if mat_a == 0 || mat_b == 0 {
+            return false;
+        }
+
+        let begin_update: unsafe extern "thiscall" fn(usize) -> u8 =
+            std::mem::transmute(base.wrapping_add(0x0003_A370) as usize);
+        if begin_update(viewer as usize) == 0 {
+            return false;
+        }
+
+        #[repr(C, align(8))]
+        struct DrawerBuf([u8; 0x40]);
+        let mut buf = DrawerBuf([0u8; 0x40]);
+        let drawer_ptr = buf.0.as_mut_ptr() as usize;
+
+        let ctor_2mat: unsafe extern "thiscall" fn(usize, u32, u32, usize, i32) =
+            std::mem::transmute(base.wrapping_add(0x0039_37A0) as usize);
+        let begin_batch: unsafe extern "thiscall" fn(usize) =
+            std::mem::transmute(base.wrapping_add(0x0039_33F0) as usize);
+        let grab: unsafe extern "thiscall" fn(
+            usize,
+            i32,
+            *mut *mut super::world_overlay::V3fC4b,
+            i32,
+            *mut *mut u16,
+        ) -> u8 = std::mem::transmute(base.wrapping_add(0x0039_34E0) as usize);
+        let finished: unsafe extern "thiscall" fn(usize) =
+            std::mem::transmute(base.wrapping_add(0x0039_3540) as usize);
+        let end_update: unsafe extern "thiscall" fn(usize) =
+            std::mem::transmute(base.wrapping_add(0x0003_7CF0) as usize);
+
+        // `tPrim = 2` (triangle list) is required so `[drawer+0x1C] == 1`.
+        ctor_2mat(drawer_ptr, mat_a, mat_b, stats, 2);
+        begin_batch(drawer_ptr);
+        for &(verts, indices) in batches {
+            if verts.is_empty() || indices.is_empty() {
+                continue;
+            }
+            let mut out_v: *mut super::world_overlay::V3fC4b = std::ptr::null_mut();
+            let mut out_i: *mut u16 = std::ptr::null_mut();
+            let ok = grab(
+                drawer_ptr,
+                verts.len() as i32,
+                &mut out_v,
+                indices.len() as i32,
+                &mut out_i,
+            );
+            if ok != 0 && !out_v.is_null() && !out_i.is_null() {
+                std::ptr::copy_nonoverlapping(verts.as_ptr(), out_v, verts.len());
+                std::ptr::copy_nonoverlapping(indices.as_ptr(), out_i, indices.len());
+            }
+        }
+        finished(drawer_ptr);
+        end_update(viewer as usize);
+    }
+    true
+}
+
+/// Cached per-frame Store A physics raster descriptor for fast terrain-conforming ring sampling.
+pub(super) struct PhysicsHeightSampler {
+    side: u32,
+    data_begin: u32,
+    flat_scale: f32,
+    max_scale: f32,
+    height_bias: f32,
+}
+
+impl PhysicsHeightSampler {
+    /// Resolve the live Store A physics raster once for the current render frame.
+    pub(super) fn acquire() -> Option<Self> {
+        let (base, terrain_gfx) = resolve_loaded_terrain_gfx()?;
+        let flat_scale = read_struct::<f32>(terrain_gfx.wrapping_add(0x252E4) as usize)
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let max_scale = read_struct::<f32>(base.wrapping_add(0x00C3_E884) as usize)
+            .filter(|v| v.is_finite() && *v > 0.0)?;
+        let height_bias =
+            read_struct::<f32>(base.wrapping_add(0x00C3_E888) as usize).filter(|v| v.is_finite())?;
+        let raster = resolve_physics_raster(base, terrain_gfx).ok()?;
+        Some(Self {
+            side: raster.side,
+            data_begin: raster.data_begin,
+            flat_scale,
+            max_scale,
+            height_bias,
+        })
+    }
+
+    /// Bilinearly sample terrain height in world meters at `(wx, wy)`.
+    pub(super) fn sample(&self, wx: f32, wy: f32) -> Option<f32> {
+        let tap = BilinearTap::compute(wx, wy, self.side as usize, self.flat_scale)?;
+        let read_corner = |(col, row): (usize, usize)| -> Option<u16> {
+            let offset = (row * self.side as usize + col) * 2;
+            read_struct::<u16>(self.data_begin.wrapping_add(offset as u32) as usize)
+        };
+        let words = [
+            read_corner(tap.corners[0])?,
+            read_corner(tap.corners[1])?,
+            read_corner(tap.corners[2])?,
+            read_corner(tap.corners[3])?,
+        ];
+        Some(interpolate_physics_height_meters(
+            words,
+            tap.fx,
+            tap.fy,
+            self.max_scale,
+            self.height_bias,
+        ))
+    }
+}
+
 fn resolve_physics_raster(base: u32, terrain_gfx: u32) -> Result<PhysicsRaster, &'static str> {
     let maps_list = terrain_gfx.wrapping_add(0x48);
     let (Some(begin), Some(end)) = (

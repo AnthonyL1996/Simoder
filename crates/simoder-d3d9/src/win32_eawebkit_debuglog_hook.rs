@@ -34,6 +34,18 @@ const MAX_DEBUGLOG_BYTES: usize = 4096;
 /// `EaWebKitDebugLogInfo::m_type` value for JavaScript console lines (`EAWebKit::Console`).
 #[cfg(any(test, target_arch = "x86"))]
 const EAWEBKIT_DEBUGLOG_TYPE_JAVASCRIPT: i32 = 1;
+/// In-band console sentinel used by `Simoder-Base` to trigger an immediate coalesced UI wake.
+#[cfg(any(test, target_arch = "x86"))]
+pub(crate) const SIMODER_UI_WAKE_SENTINEL: &str = "__SIMODER_UI_WAKE__";
+/// Maximum bytes inspected when checking for [`SIMODER_UI_WAKE_SENTINEL`].
+#[cfg(all(windows, target_arch = "x86", not(test)))]
+const MAX_WAKE_SENTINEL_BYTES: usize = 256;
+
+/// Return `true` when an EAWebKit console line is the internal UI wake sentinel.
+#[cfg(any(test, target_arch = "x86"))]
+pub(crate) fn is_ui_wake_sentinel(m_type: i32, text: &str) -> bool {
+    m_type == EAWEBKIT_DEBUGLOG_TYPE_JAVASCRIPT && text.contains(SIMODER_UI_WAKE_SENTINEL)
+}
 
 /// Snapshot of the hook's online counters.
 #[cfg(any(test, target_arch = "x86"))]
@@ -285,7 +297,10 @@ mod x86_impl {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    use super::{CaptureGate, DebugLogPublisher, MAX_DEBUGLOG_BYTES};
+    use super::{
+        CaptureGate, DebugLogPublisher, EAWEBKIT_DEBUGLOG_TYPE_JAVASCRIPT, MAX_DEBUGLOG_BYTES,
+        MAX_WAKE_SENTINEL_BYTES, is_ui_wake_sentinel,
+    };
     use crate::config::MIN_VALID_USER_ADDRESS;
     use crate::pe::resolve_eawebkit_client_global;
     use crate::win32_console::{current_thread_id, unix_time_ms};
@@ -352,6 +367,21 @@ mod x86_impl {
         // `ReadProcessMemory` into a bounded stack buffer.
         unsafe {
             let saved_err = GetLastError();
+            if !info_ptr.is_null()
+                && let Some(info) = read_struct::<EaWebKitDebugLogInfo>(info_ptr as usize)
+                && info.m_type == EAWEBKIT_DEBUGLOG_TYPE_JAVASCRIPT
+                && !info.mp_log_text.is_null()
+            {
+                let mut wake_buf = [0u8; MAX_WAKE_SENTINEL_BYTES];
+                if let Some(len) = read_debuglog_bytes(info.mp_log_text as usize, &mut wake_buf)
+                    && std::str::from_utf8(&wake_buf[..len])
+                        .is_ok_and(|text| is_ui_wake_sentinel(info.m_type, text))
+                {
+                    crate::win32_window_dispatch::wake_ui_dispatch_coalesced();
+                    SetLastError(saved_err);
+                    return;
+                }
+            }
             let orig_addr = ORIG_DEBUGLOG_FN.load(Ordering::Acquire);
             if orig_addr != 0 {
                 let orig: FnDebugLog = std::mem::transmute(orig_addr);
@@ -625,6 +655,22 @@ mod tests {
         assert!(matches!(publisher.capture_gate(), CaptureGate::Disabled));
         publisher.publish(first).expect("same pipeline re-enables");
         assert!(matches!(publisher.capture_gate(), CaptureGate::Ready(_)));
+    }
+
+    #[test]
+    fn ui_wake_sentinel_matches_only_javascript_console_messages() {
+        assert!(super::is_ui_wake_sentinel(1, "__SIMODER_UI_WAKE__"));
+        assert!(super::is_ui_wake_sentinel(
+            1,
+            "JSError: (1): __SIMODER_UI_WAKE__"
+        ));
+        assert!(super::is_ui_wake_sentinel(
+            1,
+            "JSWarning: __SIMODER_UI_WAKE__"
+        ));
+        assert!(!super::is_ui_wake_sentinel(0, "__SIMODER_UI_WAKE__"));
+        assert!(!super::is_ui_wake_sentinel(2, "__SIMODER_UI_WAKE__"));
+        assert!(!super::is_ui_wake_sentinel(1, "JSError: normal error"));
     }
 
     #[test]

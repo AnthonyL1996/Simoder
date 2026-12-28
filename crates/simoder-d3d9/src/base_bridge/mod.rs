@@ -15,6 +15,7 @@ mod renderer_bindings;
 mod settings_bindings;
 mod symbol_bindings;
 pub(crate) mod time_bindings;
+mod world_overlay_bindings;
 
 pub use region_reload::{
     REGION_HOT_RELOAD_REFUSED, RegionDeclaration, RegionReloadDecision, evaluate_region_hot_reload,
@@ -1175,6 +1176,12 @@ impl BaseRuntimeHost {
         api.set("props", props).map_err(|e| e.to_string())?;
         let symbols = build_symbols_api(lua).map_err(|e| e.to_string())?;
         api.set("symbols", symbols).map_err(|e| e.to_string())?;
+        if let Ok(wo_svc) = services.get::<Table>("world-overlay")
+            && let Ok(wo_for_mod) = wo_svc.get::<Function>("forMod")
+            && let Ok(mod_wo) = wo_for_mod.call::<Table>((mod_id, generation))
+        {
+            api.set("worldOverlay", mod_wo).map_err(|e| e.to_string())?;
+        }
         Ok(api)
     }
 
@@ -1203,6 +1210,7 @@ impl BaseRuntimeHost {
         }
         self.prop_host.clear_owner_script_overrides(mod_id);
         self.engine_subscriptions.revoke(mod_id);
+        crate::region_engine::height_probe::world_overlay::clear_owner(mod_id);
         let _ = crate::region_engine::global_region_registry().unregister_owner_profiles(mod_id);
         // Unloading a mod must remove every detour it installed; the registry owns the teardown so
         // no trampoline survives a disable.
@@ -1220,6 +1228,7 @@ impl BaseRuntimeHost {
                 "dev-tools",
                 "mod-interfaces",
                 "keybind-dispatcher",
+                "world-overlay",
             ] {
                 if let Ok(svc) = services.get::<Table>(svc_name)
                     && let Ok(revoke) = svc.get::<Function>("revokeMod")
@@ -1233,6 +1242,7 @@ impl BaseRuntimeHost {
 
     /// Invoke every mod's `onDisable()` and then `exports.onDisable()` during clean shutdown.
     pub fn shutdown(&self) {
+        crate::region_engine::height_probe::world_overlay::clear_all();
         let lua = self.lua.lock();
         let interface_owners: Vec<String> = self.mod_loaders.lock().keys().cloned().collect();
         let lifecycles = std::mem::take(&mut *self.mod_lifecycles.lock());

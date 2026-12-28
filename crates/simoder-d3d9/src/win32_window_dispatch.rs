@@ -82,6 +82,7 @@ static ORIGINAL_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static DISPATCH_CLOSED: AtomicBool = AtomicBool::new(false);
 static MODAL_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static UI_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static DEV_UI_OVERLAY_STATE: OnceLock<Mutex<DevUiOverlayHitState>> = OnceLock::new();
 static ACTIVE_CALLS: AtomicU32 = AtomicU32::new(0);
 
@@ -529,12 +530,16 @@ unsafe extern "system" fn router_wndproc(
             // SAFETY: Queries current modifier key state on the owning window thread.
             let shift = unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
             if let Some(chord) = format_vk_chord(wparam as u32, ctrl, alt, shift) {
-                let mut q = pending_keybinds().lock();
-                if q.len() < MAX_PENDING_KEYBINDS {
-                    q.push_back(chord);
+                {
+                    let mut q = pending_keybinds().lock();
+                    if q.len() < MAX_PENDING_KEYBINDS {
+                        q.push_back(chord);
+                    }
                 }
+                wake_ui_dispatch_coalesced();
             }
         } else if msg == WM_APP_SIMODER_SYNC || (msg == WM_TIMER && wparam == SIMODER_UI_TIMER_ID) {
+            UI_WAKE_PENDING.store(false, Ordering::Release);
             LAST_TICK_MS.store(crate::win32_console::unix_time_ms(), Ordering::Release);
             drain_pending_js_evals(hwnd_val);
             drain_game_thread_calls(&PENDING_MOD_ACTIONS);
@@ -836,6 +841,7 @@ fn detach_bound_window(hwnd_val: usize) {
     }
     CURRENT_TID.store(0, Ordering::Release);
     LAST_TICK_MS.store(0, Ordering::Release);
+    UI_WAKE_PENDING.store(false, Ordering::Release);
     MODAL_OVERLAY_ACTIVE.store(false, Ordering::Release);
     let orig = ORIGINAL_WNDPROC.swap(0, Ordering::AcqRel);
     let hwnd = hwnd_val as Hwnd;
@@ -973,6 +979,14 @@ pub fn wake_ui_dispatch() {
     }
 }
 
+/// Coalesced variant of [`wake_ui_dispatch`]: posts at most one `WM_APP_SIMODER_SYNC` until
+/// the game window thread begins draining the current turn.
+pub(crate) fn wake_ui_dispatch_coalesced() {
+    if !UI_WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        wake_ui_dispatch();
+    }
+}
+
 /// Prevent further game dispatch without waiting on locks that the faulting thread may hold.
 pub(crate) fn stop_window_dispatch_after_fault() {
     DISPATCH_CLOSED.store(true, Ordering::Release);
@@ -982,6 +996,7 @@ pub(crate) fn stop_window_dispatch_after_fault() {
 /// Detach our window hook if topmost, stop timers, and reject further UI callbacks.
 pub fn shutdown_window_dispatch() {
     stop_window_dispatch_after_fault();
+    UI_WAKE_PENDING.store(false, Ordering::Release);
     *callback_slot().lock() = None;
     reject_game_thread_calls(&PENDING_MOD_ACTIONS);
     reject_game_thread_calls(&PENDING_GAME_OPERATIONS);
