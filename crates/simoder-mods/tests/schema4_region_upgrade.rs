@@ -8,7 +8,8 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use simoder_formats::region_city_state::{
-    DEPOSIT_MAP_IDS, load_region_upgrade_ledger, state_unit_summaries,
+    DEPOSIT_MAP_IDS, connected_slots, extract_raw_unit_records, load_region_upgrade_ledger,
+    state_unit_summaries,
 };
 use simoder_mods::schema4::region_upgrade::{
     ChangeSeverity, FullResetConsent, REGION_UPGRADE_BACKUP_DIR, RegionUpgradeError,
@@ -25,22 +26,38 @@ fn push_u16(out: &mut Vec<u8>, value: u16) {
 }
 
 fn encode_unit(slot: u32, id: u32, uid: u32, site_uid: i32) -> Vec<u8> {
+    encode_unit_at(slot, id, uid, [0.5, 0.5], Some(site_uid), &[])
+}
+
+fn encode_unit_at(
+    slot: u32,
+    id: u32,
+    uid: u32,
+    map: [f32; 2],
+    site_uid: Option<i32>,
+    connections: &[u32],
+) -> Vec<u8> {
     let mut rec = Vec::new();
     push_u32(&mut rec, slot);
     push_u32(&mut rec, id);
     push_u32(&mut rec, uid);
     push_u32(&mut rec, 0);
     push_u32(&mut rec, 0);
-    rec.extend_from_slice(&0.5f32.to_be_bytes());
-    rec.extend_from_slice(&0.5f32.to_be_bytes());
+    rec.extend_from_slice(&map[0].to_be_bytes());
+    rec.extend_from_slice(&map[1].to_be_bytes());
     push_u16(&mut rec, 0x0008);
     for _ in 0..4 {
         push_u32(&mut rec, 0);
     }
-    push_u32(&mut rec, 1);
-    push_u32(&mut rec, 0x29BF_E583);
-    rec.extend_from_slice(&site_uid.to_be_bytes());
-    push_u32(&mut rec, 0);
+    push_u32(&mut rec, u32::from(site_uid.is_some()));
+    if let Some(site_uid) = site_uid {
+        push_u32(&mut rec, 0x29BF_E583);
+        rec.extend_from_slice(&site_uid.to_be_bytes());
+    }
+    push_u32(&mut rec, connections.len() as u32);
+    for &slot in connections {
+        push_u32(&mut rec, slot);
+    }
     rec
 }
 
@@ -216,7 +233,8 @@ fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
             .collect();
         build_state(64, 50, 1, &raw)
     };
-    // City 1026 already trades under other ids, 1027 has no links yet, 1028 has a junction.
+    // City 1026 already trades under other ids, 1027 has no links yet, 1028 has a junction. One
+    // clash keeps the links of the whole region, so that no pair ends up with two different ids.
     let saved = [
         (0, state(&[(0x8C9C_3F0F, 0)])),
         (1026, state(&[(0x4109_A3CD, 1028), (0x4109_A3CE, 1027)])),
@@ -250,7 +268,7 @@ fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
         vec![
             (0, vec![]),
             (1026, vec![0xCDC2_9DB0]),
-            (1027, vec![0x4109_A3CD, 0x4109_A3CF, 0xCDC2_9DB0]),
+            (1027, vec![0xCDC2_9DB0]),
             (1028, vec![]),
         ]
     );
@@ -259,7 +277,7 @@ fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
         apply_deposit_masks: Some(false),
     };
     let result = apply_region_upgrade(dir.path(), &plan, &baseline, &options).expect("apply");
-    assert_eq!(result.appended_units_total, 4);
+    assert_eq!(result.appended_units_total, 2);
     let ids = |site: u32| -> Vec<u32> {
         let bytes = read_gz(&dir.path().join(site.to_string()).join("state_file_50_1000.egb"));
         let units = state_unit_summaries(&bytes).expect("summaries");
@@ -268,4 +286,81 @@ fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
     assert_eq!(ids(0), vec![0x8C9C_3F0F]);
     assert_eq!(ids(1026), vec![0x4109_A3CD, 0x4109_A3CE, 0xCDC2_9DB0]);
     assert_eq!(ids(1028), vec![0xCDC2_9DB0]);
+}
+
+#[test]
+fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
+    let dir = tempdir().expect("tempdir");
+    let (left, right) = ([0.2, 0.5], [0.8, 0.5]);
+    let anchor = |slot, uid, at, connections: &[u32]| {
+        encode_unit_at(slot, 0x8C9C_3F0F, uid, at, None, connections)
+    };
+    let marker = |slot, uid, at, connections: &[u32]| {
+        encode_unit_at(slot, 0x9822_2E3C, uid, at, None, connections)
+    };
+    let boat = |slot, uid, at, site| encode_unit_at(slot, 0xB942_6ECA, uid, at, Some(site), &[]);
+    let junction = |slot, uid| encode_unit_at(slot, 0xCDC2_9DB0, uid, [0.5, 1.0], None, &[]);
+    let built = |slot, uid| encode_unit_at(slot, 0x1234_5678, uid, [0.4, 0.4], None, &[]);
+    // Play used the baseline's internal uids for its own units and rewrote the portal's site bin.
+    let saved = [
+        (
+            0,
+            vec![
+                anchor(0, 1026, left, &[]),
+                anchor(1, 1027, right, &[]),
+                built(2, 300),
+                built(3, 301),
+            ],
+        ),
+        (1026, vec![boat(0, 299, left, 1027), built(1, 300)]),
+    ];
+    let baseline = [
+        (
+            0,
+            vec![
+                anchor(0, 1026, left, &[2]),
+                anchor(1, 1027, right, &[3]),
+                marker(2, 300, [0.26, 0.5], &[0, 3]),
+                marker(3, 301, [0.74, 0.5], &[1, 2]),
+            ],
+        ),
+        (1026, vec![boat(0, 299, left, 0), junction(1, 300)]),
+    ];
+    let path = |site: u32| dir.path().join(site.to_string()).join("state_file_50_1000.egb");
+    for (site, units) in &saved {
+        write_gz(&path(*site), &build_state(64, 50, 1, units));
+    }
+    let baseline: BTreeMap<_, _> = baseline
+        .iter()
+        .map(|(site, units)| (*site, (format!("site {site}"), build_state(64, 0, 1, units))))
+        .collect();
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    assert_eq!(plan.cities[0].missing_unit_ids, vec![0x9822_2E3C, 0x9822_2E3C]);
+    assert_eq!(
+        plan.cities[1].missing_unit_ids,
+        vec![0xCDC2_9DB0],
+        "the portal at the same place is not doubled"
+    );
+    apply_region_upgrade(dir.path(), &plan, &baseline, &RegionUpgradeOptions::default())
+        .expect("apply");
+    for site in [0, 1026] {
+        let units = extract_raw_unit_records(&read_gz(&path(site))).expect("units");
+        let mut uids: Vec<u32> = units.iter().map(|unit| unit.uid).collect();
+        uids.sort_unstable();
+        uids.dedup();
+        assert_eq!(uids.len(), units.len(), "site {site}: unit uids are unique");
+    }
+    let region = extract_raw_unit_records(&read_gz(&path(0))).expect("units");
+    let connections: Vec<Vec<u32>> = region
+        .iter()
+        .map(|unit| connected_slots(&unit.raw).expect("connections"))
+        .collect();
+    assert_eq!(
+        connections,
+        vec![vec![4], vec![5], vec![], vec![], vec![0, 5], vec![1, 4]]
+    );
+    let again = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("second plan");
+    assert!(!again.is_stale, "a second upgrade finds nothing to add");
 }

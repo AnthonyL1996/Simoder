@@ -51,7 +51,7 @@
 //! `roads`/`rail`/`waterways`/`portals`/`edge_markers` <- `RegionRoads`; `connectivity` <- `RegionConnectivity`
 //! (`city_components`, `great_work_components`, `city_reaches_external`,
 //! `great_work_reaches_external`). The plan pipeline (`plan.rs::regional_egb_for`) passes `bound`,
-//! `great_work_uids`, per-city box half extents and `UnitOptions::minimal()`.
+//! `great_work_uids`, per-city box half extents and `UnitOptions::full()`.
 
 use std::collections::BTreeSet;
 
@@ -131,10 +131,8 @@ pub struct RegionalEgbInput {
     pub edge_markers: Vec<EdgeMarkerSpec>,
     /// Authored road-component partition and external flags.
     pub connectivity: ConnectivitySummary,
-    /// Unit tier options. `plan_region`/mount always passes [`UnitOptions::minimal`] (Tier R1 +
-    /// core city units); [`UnitOptions::full`] (Tier R2 pair markers + Tier C2 other-city links)
-    /// is exposed for library callers and the offline verifier only — no plan or mount setting
-    /// selects it.
+    /// Unit tier options. `plan_region`/mount always passes [`UnitOptions::full`] (Tier R2 pair
+    /// markers + Tier C2 other-city links); [`UnitOptions::minimal`] leaves both out.
     pub options: UnitOptions,
     /// Default road elevation (`z`) for paths without `zMeters` and ground-level units (Fixtures:
     /// `-846.0`). A RoadPortal's `z` resolves from the attached road path at the portal and a city

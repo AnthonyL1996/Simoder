@@ -147,6 +147,10 @@ use super::{RESOURCE_DICTIONARY_VERSION, SynthesisError, SynthesisPlan};
 /// (`0xF99E6CEA`) EcoMap from the authored `eco.png` blue (groundwater) lane, so in-city grass
 /// `sqrt(soil × groundwater)` matches the region ED field; authored water deposit masks keep the
 /// claim-card rating (and the state water layers only when `eco.png` is absent).
+///
+/// `v18` adds the highway junction (`0xCDC29DB0`) to every city state with authored roads, keys
+/// trade-link ids on the XOR of the binding indices, and emits region pair markers for every
+/// road-connected city pair.
 pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v18";
 
 /// Cache layout version for the derived path under

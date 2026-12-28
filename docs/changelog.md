@@ -33,13 +33,16 @@ one city could hold the same id twice, and the region state had no pair markers 
   indices (`trade_pair_family`), and every road-connected pair gets its two pair markers. The
   portal hub leads to the `CD` neighbour, or to the first connected city.
 - A region anchor lists only its own pair markers, after its plot auxiliaries.
-- The region upgrade adds the junction to saved cities that lack one. A saved city whose links
-  clash with the new ids keeps its links, and its region then gets no new pair markers. A full
-  reset gives such a region the new links.
+- The region upgrade adds the junction to saved cities that lack one. If a link in any saved city
+  clashes with the new ids, the whole region keeps its links and gets no new links or pair
+  markers. A full reset gives such a region the new links.
+- The region upgrade gives added units uids that the save doesn't use yet; they could repeat the uid
+  of a unit made during play. It matches boat and air portals by place, because the game rewrites
+  their site bin, and it adds the connections from saved units to the new ones.
 
 **Verification.** The `simoder-mods` and `simoder-formats` tests pass, including four that failed
 before this change. The junction, and the marker layout for one city pair, were tried in the live
-game with states patched by a separate tool. **Not yet proven live:** states made by this code,
+game by patching the states outside Simoder. **Not yet proven live:** states made by this code,
 regions with every pair linked, and an upgraded save. The `REGION_A_FULL`, `CITY_A_FULL_0` and
 `CITY_B_FULL_0` SHA-256 pins in `schema4_egb_state` only run with installed game data and must be
 refreshed there.

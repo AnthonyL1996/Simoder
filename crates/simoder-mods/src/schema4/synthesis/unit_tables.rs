@@ -1094,7 +1094,7 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         units.push(record);
     }
     // 11. Highway junction (0xCDC29DB0): the unit whose rules unlock the zone tools once the
-    // player's road joins the highway. Every retail city state carries at least one.
+    // player's road joins the highway.
     if let Some(junction) = highway_junction {
         let mut record = placed_record(
             EP1_JUNCTION_MARKER_ID,

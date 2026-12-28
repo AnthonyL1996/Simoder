@@ -1150,11 +1150,14 @@ impl RoadNetwork {
         let on_border = |p: [f32; 2]| p[0].abs() == half_x || p[1].abs() == half_y;
         // Part of the trail outside the box, ordered from the border outward.
         let mut outside: Vec<[f32; 2]> = Vec::new();
+        // Road vertices inside the box, nearest the border first.
+        let within: Vec<[f32; 2]>;
         if inside(trail[0]) {
             let index = trail
                 .windows(2)
                 .position(|pair| on_border(pair[1]) || !inside(pair[1]))?;
             let (current, next) = (trail[index], trail[index + 1]);
+            within = trail[..=index].iter().rev().copied().collect();
             if inside(next) {
                 // The road reaches the border at a vertex.
                 outside.extend_from_slice(&trail[index + 1..]);
@@ -1168,7 +1171,22 @@ impl RoadNetwork {
                 .position(|pair| !inside(pair[0]) && inside(pair[1]))?;
             outside.push(box_entry(trail[index], trail[index + 1], city_half)?);
             outside.extend(trail[..=index].iter().rev());
+            within = trail[index + 1..].to_vec();
         }
+        // Keep only the first stretch outside: stop where the road touches the box again.
+        let mut stretch = vec![outside[0]];
+        for pair in outside.windows(2) {
+            if stretch.len() == 1 {
+                if inside(pair[1]) {
+                    break;
+                }
+            } else if let Some(entry) = box_entry(pair[0], pair[1], city_half) {
+                stretch.push(entry);
+                break;
+            }
+            stretch.push(pair[1]);
+        }
+        let outside = stretch;
         let available: f32 = outside.windows(2).map(|pair| distance(pair[0], pair[1])).sum();
         let (position, inward, edge) = if available > 1e-3 {
             let position = advance_polyline(&outside, JUNCTION_OUTSET_METERS.min(available / 2.0))?;
@@ -1177,10 +1195,8 @@ impl RoadNetwork {
         } else {
             // Nothing beyond the border: use the last road piece that leads to it.
             let border = outside[0];
-            let before = trail
-                .iter()
-                .rev()
-                .copied()
+            let before = within
+                .into_iter()
                 .find(|&point| distance(point, border) > 1e-3)?;
             let length = distance(before, border);
             let inward = [
@@ -1921,6 +1937,44 @@ mod tests {
                 z_meters: None,
             })
             .collect()
+    }
+
+    /// Position and inward direction of the junction for one road and an 8 km box.
+    fn junction_on(road: &[[f32; 2]], portal: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let network = RoadNetwork::from_roads(&roads(&[road]), -846.0).expect("network");
+        let unit = network
+            .highway_junction([0.0, 0.0], portal, [4096.0, 4096.0])
+            .expect("junction");
+        // Row 2 points into the city.
+        ([unit.position[0], unit.position[1]], [unit.rotation[3], unit.rotation[4]])
+    }
+
+    #[test]
+    fn highway_junction_stays_on_the_first_stretch_outside_the_box() {
+        let near = |got: [f32; 2], want: [f32; 2]| {
+            assert!(distance(got, want) < 0.01, "{got:?} is not {want:?}");
+        };
+        // Straight road, portal inside and portal outside.
+        for (end, portal) in [(9000.0, 3500.0), (16_000.0, 6000.0)] {
+            let straight = [[-3000.0, 0.0], [end, 0.0]];
+            let (position, inward) = junction_on(&straight, [portal, 0.0]);
+            near(position, [4156.0, 0.0]);
+            near(inward, [-1.0, 0.0]);
+        }
+        // The road touches the border and turns back: the junction stands on the border.
+        let back = [[-3000.0, 0.0], [4096.0, 0.0], [3000.0, 800.0]];
+        let (position, inward) = junction_on(&back, [2000.0, 0.0]);
+        near(position, [4096.0, 0.0]);
+        near(inward, [-1.0, 0.0]);
+        // The road leaves the box for 60 m and comes back: the junction takes its middle.
+        let loop_road = [
+            [-3000.0, 0.0],
+            [4116.0, 0.0],
+            [4116.0, 20.0],
+            [3000.0, 20.0],
+        ];
+        let (position, _) = junction_on(&loop_road, [2000.0, 0.0]);
+        near(position, [4116.0, 10.0]);
     }
 
     /// Retail Confluence city-1027 has its portal outside the city box and a city spur that enters

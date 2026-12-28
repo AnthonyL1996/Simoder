@@ -321,6 +321,87 @@ pub fn append_unit_records_with_remap(
     })
 }
 
+/// Add connection slots to existing unit records: `additions` maps an occupied slot to the slots
+/// appended at the end of its `connections[]`. Slots the unit already lists are skipped; every
+/// other byte of the state is preserved.
+///
+/// # Errors
+///
+/// Returns [`CityStateError`] if the state or a changed record fails validation.
+pub fn append_unit_connections(
+    state: &[u8],
+    additions: &BTreeMap<u32, Vec<u32>>,
+) -> Result<Vec<u8>, CityStateError> {
+    let walk = walk_state_maps(state)?;
+    let mut out = Vec::with_capacity(state.len());
+    let mut copied = 0usize;
+    for unit in &walk.units {
+        let Some(slots) = additions.get(&unit.slot) else {
+            continue;
+        };
+        let record = &state[unit.start..unit.end];
+        let (count_offset, end) = connection_list_span(record)?;
+        let mut words = connected_slots(record)?;
+        for slot in slots {
+            if !words.contains(slot) {
+                words.push(*slot);
+            }
+        }
+        out.extend_from_slice(&state[copied..unit.start + count_offset]);
+        out.extend_from_slice(&(words.len() as u32).to_be_bytes());
+        for word in words {
+            out.extend_from_slice(&word.to_be_bytes());
+        }
+        copied = unit.start + end;
+    }
+    out.extend_from_slice(&state[copied..]);
+    let check = walk_state_maps(&out)?;
+    if check.unit_count != walk.unit_count
+        || out[check.unit_table_end..] != state[walk.unit_table_end..]
+    {
+        return Err(CityStateError::ResizeVerification);
+    }
+    Ok(out)
+}
+
+/// Slots listed in one raw unit record's `connections[]`.
+///
+/// # Errors
+///
+/// Returns [`CityStateError`] if the record is truncated.
+pub fn connected_slots(record: &[u8]) -> Result<Vec<u32>, CityStateError> {
+    let (count_offset, end) = connection_list_span(record)?;
+    Ok((count_offset + 4..end)
+        .step_by(4)
+        .filter_map(|offset| read_word(record, offset))
+        .collect())
+}
+
+/// Byte span `(count offset, end)` of the `connections[]` list in one raw unit record.
+fn connection_list_span(record: &[u8]) -> Result<(usize, usize), CityStateError> {
+    let truncated = |offset| CityStateError::TruncatedState { offset };
+    if record.len() < 30 {
+        return Err(truncated(0));
+    }
+    let flags = u16::from_be_bytes([record[28], record[29]]);
+    let floats = usize::from(flags & 1 != 0)
+        + usize::from(flags & 2 != 0) * 9
+        + usize::from(flags & 4 != 0) * 3;
+    let bins = 30 + floats * 4 + 16;
+    let bin_count = read_word(record, bins).ok_or(truncated(bins))? as usize;
+    let count_offset = bin_count
+        .checked_mul(8)
+        .and_then(|bytes| bytes.checked_add(bins + 4))
+        .ok_or(truncated(bins))?;
+    let count = read_word(record, count_offset).ok_or(truncated(count_offset))? as usize;
+    let end = count
+        .checked_mul(4)
+        .and_then(|bytes| bytes.checked_add(count_offset + 4))
+        .filter(|&end| end <= record.len())
+        .ok_or(truncated(count_offset))?;
+    Ok((count_offset, end))
+}
+
 /// Rewrite one raw unit record's slot word and remap its trailing `connections[]` indices.
 fn remap_unit_record_connections(
     record: &[u8],

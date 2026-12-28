@@ -61,7 +61,8 @@ pub use resize::{
 pub use upgrade::{
     AdditiveUnitPatchResult, DEPOSIT_MAP_IDS, DepositPatchResult, REGION_UPGRADE_LEDGER_FILE,
     REGION_UPGRADE_LEDGER_VERSION, RegionCityLedgerEntry, RegionUpgradeLedger, UnitRecordSlice,
-    append_unit_records, append_unit_records_with_remap, extract_raw_unit_records,
+    append_unit_connections, append_unit_records, append_unit_records_with_remap,
+    connected_slots, extract_raw_unit_records,
     load_region_upgrade_ledger, patch_deposit_maps, save_region_upgrade_ledger, state_next_uid,
     state_unit_summaries,
 };
