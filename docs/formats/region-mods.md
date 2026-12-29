@@ -1643,11 +1643,11 @@ rows; E covers 5 cities).
   with an authored road gets one highway junction (`0xCDC29DB0`). The zone tools stay locked in a city
   without one. Regions without `routes.toml` get none.
   - *Road with an entry node* (exactly one `highway`/`stub` piece meets exactly one
-    `access`/`city-spur` piece, on or outside the city border): the junction stands on that node, and
+    `access`/`city-spur` piece that leads towards the city, on or outside the city border): the junction stands on that node, and
     the RoadPortal unit moves out along the highway, outside the city border: to the first crossing
     (three `stub` pieces, two of them straight on) at 800 m or more by road. A highway without such a
-    crossing gets the unit on a highway piece about 900 m by road from the junction, never on a piece
-    that touches it. The authored or derived portal still decides the entry road, connectivity and
+    crossing gets the unit on a portal-attachable road piece about 900 m by road from the junction,
+    never on a piece that touches it; that has not been tried in the game. The authored or derived portal still decides the entry road, connectivity and
     the edge marker. In 145 retail first states all 172 junctions stand on such a node, and all 484
     border units are 812 m or more from it.
   - *Any other road*, or a highway of less than 800 m beyond the node: the RoadPortal stays at the

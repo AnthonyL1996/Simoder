@@ -80,6 +80,9 @@ const ADDITIVE_UNIT_IDS: [u32; 19] = [
     0x9822_2E3F, // Region Tier R2 pair marker
 ];
 
+/// Highway-junction unit id; the upgrade never adds one.
+const HIGHWAY_JUNCTION_ID: u32 = 0xCDC2_9DB0;
+
 /// Road-portal unit id; a synthesized city has exactly one.
 const ROAD_PORTAL_ID: u32 = 0xA70F_D2CA;
 
@@ -843,12 +846,19 @@ fn extract_site_uid_bin(raw: &[u8]) -> Option<i32> {
 }
 
 /// Heuristic: treat a city as fresh if its tick counter is 0 or its unit set does not exceed the
-/// baseline, not counting the `missing` baseline units that the save lacks.
+/// baseline, not counting the `missing` baseline units that the save lacks, nor a junction that the
+/// upgrade leaves out.
 fn is_city_fresh(saved: &[u8], baseline: &[u8], missing: usize) -> bool {
     let saved_units = extract_raw_unit_records(saved).map(|v| v.len()).unwrap_or(0);
+    let has_junction =
+        |state: &[u8]| {
+            extract_raw_unit_records(state)
+                .is_ok_and(|units| units.iter().any(|unit| unit.id == HIGHWAY_JUNCTION_ID))
+        };
+    let left_out = usize::from(has_junction(baseline) && !has_junction(saved));
     let base_units = extract_raw_unit_records(baseline).map(|v| v.len()).unwrap_or(0);
     let saved_ticks = read_state_ticks(saved).unwrap_or(u32::MAX);
-    saved_ticks == 0 || saved_units + missing <= base_units
+    saved_ticks == 0 || saved_units + missing + left_out <= base_units
 }
 
 /// Read the saved tick counter (4 bytes right after the 16-byte environment+anchor block).

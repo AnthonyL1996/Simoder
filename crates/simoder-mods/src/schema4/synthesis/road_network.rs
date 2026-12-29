@@ -1151,14 +1151,14 @@ impl RoadNetwork {
     ///
     /// The junction stands on the entry node: the first vertex of the trail
     /// [`Self::edge_marker`] follows where exactly one `highway`/`stub` piece meets exactly one
-    /// `access`/`city-spur` piece, on or outside the city box border. It faces along the entry
+    /// `access`/`city-spur` piece that leads towards the city, on or outside the city box border. It faces along the entry
     /// piece, into the city.
     ///
     /// The road portal stands outside the city box on the crossing nearest to the junction by
     /// road, but at least [`PORTAL_JUNCTION_MIN_METERS`] away. A crossing is a vertex of exactly
     /// three `stub` pieces, two of which run straight on; the portal faces along the one that
     /// leads away from the city. On a highway without such a crossing the portal stands on a
-    /// highway piece about [`PORTAL_JUNCTION_METERS`] from the junction, never on a piece that
+    /// portal-attachable road piece about [`PORTAL_JUNCTION_METERS`] from the junction, never on a piece that
     /// touches the junction, and faces away from it.
     ///
     /// Returns `None` when the road has no entry node or the highway beyond it is too short.
@@ -1174,8 +1174,12 @@ impl RoadNetwork {
         };
         let within_box = |p: [f32; 2]| p[0].abs() < city_half[0] && p[1].abs() < city_half[1];
         let trail = self.portal_trail(origin, portal_region)?;
-        let (node, spur) = trail.iter().find_map(|&vertex| {
-            let slot = (0..self.points.len() as u32)
+        let (node, far) = trail.iter().find_map(|&vertex| {
+            // Rail and water share the point list, so look at road vertices only.
+            let slot = self
+                .segments
+                .iter()
+                .flat_map(|segment| [segment.start, segment.end])
                 .find(|&slot| distance(local(slot), vertex) <= PORTAL_VERTEX_EPSILON_METERS)?;
             let mut arms = self
                 .segments
@@ -1190,9 +1194,11 @@ impl RoadNetwork {
                 (false, true) if is_entry_piece(first) => first,
                 _ => return None,
             };
-            Some((slot, spur))
+            let far = if spur.start == slot { spur.end } else { spur.start };
+            // The entry piece must lead towards the city.
+            (distance(local(far), [0.0, 0.0]) < distance(vertex, [0.0, 0.0]))
+                .then_some((slot, far))
         })?;
-        let far = if spur.start == node { spur.end } else { spur.start };
         let junction = EdgeMarkerLocal {
             position: [local(node)[0], local(node)[1], self.points[node as usize][2]],
             rotation: rotation_for_outward(unit_direction(local(node), local(far))?),
@@ -2274,6 +2280,10 @@ mod tests {
         let entry = entry_of(&[access, straight], portal).expect("entry");
         near(at(entry.portal), [3500.0, 0.0]);
 
+        // The portal lies in the city, and the entry piece leads out of it.
+        let away: (RoadClass, &[[f64; 2]]) = (CitySpur, &[[2400.0, 0.0], [3000.0, 0.0]]);
+        let through: (RoadClass, &[[f64; 2]]) = (Highway, &[[-9000.0, 0.0], [2400.0, 0.0]]);
+        assert_eq!(entry_of(&[away, through], [1000.0, 0.0]), None);
         // Too short a highway, or no entry piece at all.
         let short: (RoadClass, &[[f64; 2]]) = (Highway, &[[2528.0, 0.0], [2528.0, 600.0]]);
         assert_eq!(entry_of(&[spur, stub, short], portal), None);
