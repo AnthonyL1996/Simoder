@@ -151,7 +151,7 @@ use super::{RESOURCE_DICTIONARY_VERSION, SynthesisError, SynthesisPlan};
 /// `v18` adds the highway junction (`0xCDC29DB0`) to every city state with authored roads, keys
 /// trade-link ids on the XOR of the binding indices, and emits region pair markers for every
 /// road-connected city pair.
-pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v18";
+pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v18-test-no-region-markers";
 
 /// Cache layout version for the derived path under
 /// `mods/cache/regions/<mod-id>/<cache-key-digest>/` and the receipt schema.

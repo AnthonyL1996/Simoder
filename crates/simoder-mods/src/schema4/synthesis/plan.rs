@@ -903,7 +903,11 @@ fn regional_egb_for(
         // Emit Vanilla-parity trade links (Tier C2 `0x4109A3C8..CF` + remote boat/air proxies)
         // and pair markers (Tier R2 `0x98222E38..3F`) so every road-connected city pair can
         // trade power/water/services instead of binding only the hub partner.
-        options: UnitOptions::full(),
+        // TEST BRANCH: region pair markers off; city trade links stay on.
+        options: UnitOptions {
+            pair_markers: false,
+            ..UnitOptions::full()
+        },
         // Default road elevation for paths without `zMeters` and ground units; portal and
         // edge-marker `z` resolve from their attached road paths.
         road_elevation: HIGHWAY_Z,
