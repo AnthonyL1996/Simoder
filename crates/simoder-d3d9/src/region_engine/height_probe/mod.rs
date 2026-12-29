@@ -800,6 +800,23 @@ fn execute_on_render_thread(_sample: Option<(f32, f32)>) -> LiveHeightProbeSnaps
     LiveHeightProbeSnapshot::unavailable("game-thread-probe-unavailable")
 }
 
+/// Synchronously report whether retail `cTerrainGfx` currently has a non-regional city terrain
+/// loaded (`m_loaded == true && m_regional == false`).
+///
+/// Returns `Some(true)` in a live city, `Some(false)` when terrain is unloaded or showing Region
+/// View, and `None` when the live x86 probe is unavailable (non-x86, tests, or image mismatch).
+#[cfg_attr(not(all(windows, target_arch = "x86", not(test))), allow(dead_code))]
+pub(crate) fn live_city_terrain_active() -> Option<bool> {
+    #[cfg(all(windows, target_arch = "x86", not(test)))]
+    {
+        live_x86::live_city_terrain_active()
+    }
+    #[cfg(not(all(windows, target_arch = "x86", not(test))))]
+    {
+        None
+    }
+}
+
 /// Request a live height probe snapshot from the render thread.
 pub fn probe_live_height_buffers(sample: Option<(f32, f32)>) -> LiveHeightProbeSnapshot {
     #[cfg(all(windows, target_arch = "x86", not(test)))]

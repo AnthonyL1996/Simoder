@@ -9,7 +9,7 @@ mod common;
 use common::egb_fixtures::*;
 use common::game_data::ensure_game_data;
 use simoder_mods::schema4::{
-    ConnectivitySummary, DepositLayerMasks, EgbError, REGION_STATE_ENVIRONMENT,
+    ConnectivitySummary, DepositLayerMasks, EgbError, IDENTITY_ROTATION, REGION_STATE_ENVIRONMENT,
     RegionCityPlacement, RegionalEgbInput, RegionalPortal, RoadClass, RoadNetwork,
     RoadNetworkError, RoadSpec, StateEgbTail, StateMap, UnitOptions, UnitTable, build_regional_egb,
     city_state_maps, decode_pathset, decode_state_prefix, donor_city_zones_stock,
@@ -37,11 +37,11 @@ const REGION_A_MIN_PIN: StatePin = StatePin {
     unit_sha: "0b86d5f0d7f4b45aade7b8d1f15fc4faff4ed29e83df1cc7c48be97dfe0e03d9",
 };
 const REGION_A_FULL_PIN: StatePin = StatePin {
-    raw_len: 2_223_380,
-    raw_sha: "0d6c660a8e6eb208b71310a25621d6b37781330df709c0d43b85aeadd53371b0",
-    packed_len: 21_747,
-    packed_sha: "28cf6dab191915f1ed238cba352d9e3d4865e39b3f06d08ca5b24372086ea149",
-    unit_sha: "6f69bce54b1d14e146e8e93bd0ceddf4e0d76908da7c275146947e8eee5f8a9a",
+    raw_len: 2_223_356,
+    raw_sha: "9ce762c5f5786a89de0fd8e3d6554e9e5dfec967e7ef8b6617fb39ce7dd197f3",
+    packed_len: 21_756,
+    packed_sha: "ccc4a5f2e05d8a4b67031ea3e33efa04a06b7c20de5f5204187affe7c172c9b4",
+    unit_sha: "b29295f9d1e950f21b4d94e681944b92a54576630796d0274d45728e3f13fbb4",
 };
 const REGION_B_MIN_PIN: StatePin = StatePin {
     raw_len: 2_198_846,
@@ -51,18 +51,18 @@ const REGION_B_MIN_PIN: StatePin = StatePin {
     unit_sha: "e4b042dfba9e83b2744a0ee01a02cac90f3e6403caf610cb2769c18e36c83606",
 };
 const CITY_A_FULL_0_PIN: StatePin = StatePin {
-    raw_len: 34_685_476,
-    raw_sha: "43c0d18d9070bf06035b7505c986955a329a99dae14921a030dacc7b7779bd9f",
-    packed_len: 63_315,
-    packed_sha: "f60c710df42bf82ec692fefe6c451ab11331b10b0f4f02be8fb3dbc7b4de3237",
-    unit_sha: "ad39c93ee72c527a495711bbf7205a58a866a8b9be7f3ab7f63056b44105f8c1",
+    raw_len: 34_685_666,
+    raw_sha: "34987eec479bb5b96186e2e44fb4a2773a36ba2e755cf303cb00aac9fad98fbf",
+    packed_len: 63_405,
+    packed_sha: "e5f62d429fa45c88d90e2e4f84d35080b851795a2ea9e6cfe2d207408364b96d",
+    unit_sha: "d525b254d3d68208a2a7d4cdba544bfc867d09e1aec5f63babdcbbc363b1340b",
 };
 const CITY_B_FULL_0_PIN: StatePin = StatePin {
-    raw_len: 34_690_640,
-    raw_sha: "e7d891a7091af0721e724910309f211b6c8545b011723c135f3a97dbec993fa3",
-    packed_len: 64_420,
-    packed_sha: "9c400b3fa046285bd176528e578e7aeeb085f0089e1f350ef5124597f348e412",
-    unit_sha: "ba37d6f69371a2afc3ea4f3f6332337818963f48c75a72d71c4fbe3bcb596f30",
+    raw_len: 34_711_006,
+    raw_sha: "ff17653bea8059ce1f871a72163b7cc583287fc5334ec08c3adf88eb982c21ef",
+    packed_len: 64_856,
+    packed_sha: "dcd652a6c9e916e20bb1750944cc12493bb62f6de8124da6084afcd298107576",
+    unit_sha: "c67e10e89d7d2d131c5f1ef184e6311cab00557e0e3c177fd82cd9db0e776234",
 };
 
 fn check_region_state(
@@ -207,9 +207,9 @@ fn fixture_state_assembly_pins_and_determinism() {
         assert_eq!(a_min.region.next_uid, 0x534D_0018);
         assert_eq!(a_full.region.next_uid, 0x534D_001E);
         assert_eq!(b_min.region.next_uid, 0x534D_001B);
-        assert_eq!(a_min.cities[0].as_ref().unwrap().unit_count, 20);
-        assert_eq!(a_full.cities[0].as_ref().unwrap().unit_count, 32);
-        assert_eq!(a_full.cities[0].as_ref().unwrap().next_uid, 0x534D_0020);
+        assert_eq!(a_min.cities[0].as_ref().unwrap().unit_count, 21);
+        assert_eq!(a_full.cities[0].as_ref().unwrap().unit_count, 33);
+        assert_eq!(a_full.cities[0].as_ref().unwrap().next_uid, 0x534D_0021);
         return;
     }
     let region_maps = region_state_maps();
@@ -221,10 +221,10 @@ fn fixture_state_assembly_pins_and_determinism() {
     assert_ne!(a_min_region_raw, a_full_region_raw);
     let b_min_region_raw = check_region_state(&b_min.region, &region_maps, &REGION_B_MIN_PIN, 27);
     assert_eq!(b_min.region.next_uid, 0x534D_001B);
-    // Fixture B full has no pair markers: its region state equals the minimal region state.
-    assert_eq!(b_full.region.unit_table, b_min.region.unit_table);
-    assert_eq!(b_full.region.next_uid, b_min.region.next_uid);
-    assert_eq!(
+    // Fixture B full adds two pair markers for each of its 15 connected city pairs.
+    assert_eq!(b_full.region.unit_count, 27 + 30);
+    assert_eq!(b_full.region.next_uid, b_min.region.next_uid + 30);
+    assert_ne!(
         encode_region_state_with_tail(
             REGION_SIDE_METERS,
             &region_maps,
@@ -236,11 +236,11 @@ fn fixture_state_assembly_pins_and_determinism() {
     );
     let city_maps = city_state_maps(512, &DepositLayerMasks::empty()).unwrap();
     let a0 = a_full.cities[0].as_ref().expect("A-full city 0 tail");
-    assert_eq!(a0.next_uid, 0x534D_0020);
-    check_city_state(0, a0, &city_maps, &CITY_A_FULL_0_PIN, 32);
+    assert_eq!(a0.next_uid, 0x534D_0021);
+    check_city_state(0, a0, &city_maps, &CITY_A_FULL_0_PIN, 33);
     let b0 = b_full.cities[0].as_ref().expect("B-full city 0 tail");
-    assert_eq!(b0.next_uid, 0x534D_0024);
-    check_city_state(0, b0, &city_maps, &CITY_B_FULL_0_PIN, 36);
+    assert_eq!(b0.next_uid, 0x534D_002D);
+    check_city_state(0, b0, &city_maps, &CITY_B_FULL_0_PIN, 45);
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn connectivity_cross_check_accepts_relabelled_and_cityless_great_work_component
     // B1's component has no attached Great Work: no 8C214A11 link and empty proxy connections.
     let b1 =
         UnitTable::parse(&output.cities[2].as_ref().expect("B1 city tail").unit_table).unwrap();
-    assert_eq!(b1.units.len(), 20);
+    assert_eq!(b1.units.len(), 21);
     assert!(b1.units.iter().all(|unit| unit.id != 0x8C21_4A11));
     assert!(b1.units[8].connections.is_empty());
     assert!(b1.units[9].connections.is_empty());
@@ -654,7 +654,7 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     // binds the city's own uid because the city is alone in its road component.
     let city_tail = output.cities[0].as_ref().expect("synthesized city tail");
     let city_units = UnitTable::parse(&city_tail.unit_table).unwrap();
-    assert_eq!(city_units.units.len(), 13);
+    assert_eq!(city_units.units.len(), 14);
     let hub = &city_units.units[7];
     assert_eq!(hub.id, 0x4109_A3CD);
     assert_eq!(hub.site_uid(), Some(CITY_UID_BASE));
@@ -671,8 +671,46 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     // City unit map coordinates normalize by the city's own half extent (2048), not the 8 km 4096.
     assert_eq!(marker.map_x, 0.5);
     assert_eq!(marker.map_y, (-1968.0 + 2048.0) / 4096.0);
+    // The road ends at the border, so the highway junction stands on it, facing into the city.
+    let junction = &city_units.units[13];
+    assert_eq!(junction.id, 0xCDC2_9DB0);
+    assert_eq!(junction.position, [0.0, -2048.0, Z]);
+    assert_eq!(junction.rotation, IDENTITY_ROTATION);
     let city_path = decode_pathset(&city_tail.path_set).unwrap();
     assert_eq!(city_path.points, region_path.points);
+
+    // The same city behind a stub and a city spur: the junction takes the node where they meet and
+    // the road portal moves out along the highway. The edge marker stays 80 m inside the border.
+    let mut entry = four_km;
+    let road = |class, points: &[[f64; 2]]| RoadSpec {
+        class,
+        points: points.to_vec(),
+        order: None,
+        z_meters: None,
+    };
+    entry.roads = vec![
+        road(RoadClass::CitySpur, &[[0.0, 0.0], [0.0, -2400.0]]),
+        road(RoadClass::Stub, &[[0.0, -2400.0], [0.0, -2528.0]]),
+        road(
+            RoadClass::Highway,
+            &[[-9000.0, -2528.0], [0.0, -2528.0]],
+        ),
+    ];
+    entry.portals[0].y_meters = -2400.0;
+    let output = build_regional_egb(&entry).expect("city behind an entry node builds EGB");
+    let city_tail = output.cities[0].as_ref().expect("synthesized city tail");
+    let units = UnitTable::parse(&city_tail.unit_table).unwrap().units;
+    let only = |id: u32| {
+        let mut found = units.iter().filter(|unit| unit.id == id);
+        let unit = found.next().expect("unit");
+        assert!(found.next().is_none(), "one {id:08X}");
+        unit
+    };
+    assert_eq!(only(0xCDC2_9DB0).position, [0.0, -2400.0, Z]);
+    assert_eq!(only(0xCDC2_9DB0).rotation, IDENTITY_ROTATION);
+    assert_eq!(only(0xA70F_D2CA).position, [-772.0, -2528.0, Z]);
+    assert_eq!(only(0xA70F_D2CA).rotation[3..6], [-1.0, 0.0, 0.0]);
+    assert_eq!(only(0x22DD_0345).position, [0.0, -1968.0, Z]);
 }
 
 #[test]

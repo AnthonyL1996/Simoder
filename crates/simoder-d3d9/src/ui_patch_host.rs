@@ -59,6 +59,24 @@ pub(crate) fn classify_ui_view_phase(phase: &str) -> UiViewPhase {
     }
 }
 
+/// Determine whether the player is live inside a finalized city (`CityView`), so background
+/// neighbor and `site-0` `cEcoGame::InitGame` calls should be isolated from the active city's
+/// global scope.
+///
+/// Requires a [`UiViewPhase::CityView`] phase, a confirmed finalized city identity (not region
+/// creation / claim screens), and non-regional loaded city terrain when the live `cTerrainGfx`
+/// probe is available (`live_city_terrain != Some(false)`).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn is_live_city_view_phase(
+    phase: &str,
+    has_confirmed_city: bool,
+    live_city_terrain: Option<bool>,
+) -> bool {
+    has_confirmed_city
+        && live_city_terrain.unwrap_or(true)
+        && matches!(classify_ui_view_phase(phase), UiViewPhase::CityView)
+}
+
 /// Read-only view probe packet sent to identify an active ready EAWebKit view without mutating DOM.
 pub const UI_OBSERVE_PACKET_JSON: &str = r#"{"op":"observe"}"#;
 
@@ -876,6 +894,17 @@ mod layout_reference_tests {
         ] {
             assert_eq!(classify_ui_view_phase(phase), UiViewPhase::Other, "{phase}");
         }
+    }
+
+    #[test]
+    fn live_city_view_requires_confirmed_city_and_non_regional_terrain() {
+        assert!(is_live_city_view_phase("ingame.hud", true, Some(true)));
+        assert!(is_live_city_view_phase("ingame.options", true, None));
+        assert!(!is_live_city_view_phase("ingame.options", false, Some(false)));
+        assert!(!is_live_city_view_phase("ingame.hud", false, None));
+        assert!(!is_live_city_view_phase("ingame.hud", true, Some(false)));
+        assert!(!is_live_city_view_phase("loading", true, Some(true)));
+        assert!(!is_live_city_view_phase("main.menu", true, Some(true)));
     }
 
     #[test]

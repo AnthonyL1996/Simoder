@@ -505,3 +505,73 @@ fn unprovisioned_and_vanilla_state_environments_keep_the_retail_path() {
         "a vanilla state still keeps the custom-only lanes on the retail path"
     );
 }
+
+/// Regression: while an `8 km` city is live in `CityView`, a background `shared_alias` (`site-0`)
+/// `InitGame` must never mutate the active city's profile, scope, `city_environment`, or global
+/// scalars — a retail `128`-side site-0 returns `None` (retail replay), and a `512`-side site-0
+/// returns the matching `8 km` profile purely for per-instance scalars.
+#[test]
+fn shared_alias_background_profile_preserves_live_city_state() {
+    use std::sync::atomic::Ordering;
+
+    const SHARED_ALIAS: u32 = REGION_ENVIRONMENT;
+    const SUPERFLAT_CITY: u32 = 0x534D_0000;
+    let (registry, superflat_8k, _) = shared_alias_registry();
+    assert!(adopt_city_environment(&registry, u64::from(SUPERFLAT_CITY)).is_custom());
+    publish_city_environment(&registry, SUPERFLAT_CITY);
+    registry.set_city_view_active(true);
+
+    let side_before = registry
+        .active_scalars()
+        .side_meters_f32_bits
+        .load(Ordering::Acquire);
+    let alt_before = registry
+        .active_scalars()
+        .alternate_environment_id
+        .load(Ordering::Acquire);
+
+    assert_eq!(
+        registry.shared_alias_background_profile(
+            SHARED_ALIAS,
+            Some(128),
+            AliasStateSource::FreshRegionState,
+        ),
+        None,
+        "retail 128-side site-0 replays vanilla in the background"
+    );
+    assert_eq!(
+        registry.shared_alias_background_profile(
+            SHARED_ALIAS,
+            Some(512),
+            AliasStateSource::ActiveRegionState,
+        ),
+        Some(superflat_8k),
+        "512-side site-0 resolves matching custom profile without mutating global state"
+    );
+    assert_eq!(
+        registry.shared_alias_background_profile(
+            SHARED_ALIAS,
+            Some(512),
+            AliasStateSource::NewestRegionState,
+        ),
+        None,
+        "non-authoritative source stays retail"
+    );
+    assert!(registry.is_city_custom_active());
+    assert_eq!(registry.active_environment_id(), Some(u64::from(SUPERFLAT_CITY)));
+    assert_eq!(registry.city_scope(), Some(SUPERFLAT_CITY));
+    assert_eq!(
+        registry
+            .active_scalars()
+            .side_meters_f32_bits
+            .load(Ordering::Acquire),
+        side_before
+    );
+    assert_eq!(
+        registry
+            .active_scalars()
+            .alternate_environment_id
+            .load(Ordering::Acquire),
+        alt_before
+    );
+}

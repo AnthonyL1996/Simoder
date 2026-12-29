@@ -746,6 +746,10 @@ Authoring tips and rules:
   rejects any `*.egb` with `disallowed-egb`). The marker **rotation** follows the exit-trail
   segment carrying the marker toward the city border (any road class), so a bent `access` exit
   turns the marker along its own exit heading; row 1 (`+Y`) is the outward tangent.
+- **Highway junction:** let a `city-spur` or `access` piece leave the highway outside the city border,
+  put the `[[portals]]` entry on that node, and have a crossing of three `stub` pieces 800 m or more
+  along the highway. Bought power and water have only been seen to arrive with this layout; see
+  [Highway junction and road portal](../formats/region-mods.md#highway-junction-and-road-portal).
 - **Disconnecting a city** (negative control): shorten/detach its spine inside the region rather
   than omitting roads — a detached spine component still gives the city a portal, but no path to
   other cities/Great Works; if its endpoints are not in the border band it also loses external
@@ -837,7 +841,8 @@ regionGroup = "greatWorkConnected"   # "greatWorkConnected" | "all" | "none"
   EcoPathSet tails and
   regional/city units (Great Works site/support units for every slot, plot anchors + two plot
   auxiliaries per city, city boxes,
-  proxies/links, portals, edge markers; `plan_region`/mount select `UnitOptions::minimal()`).
+  proxies/links, portals, trade links, edge markers, one highway junction per city;
+  `plan_region`/mount select `UnitOptions::full()`).
   Mods without roads keep the donor corridor bytes. Every synthesized city state carries one
   CityBox per region city (allocated uid in the `0x29BFE583` bin) so the region view lists every
   city; an authored `city.egb` is not a mod input (any `*.egb` is rejected with `disallowed-egb`).

@@ -460,7 +460,7 @@ PNG as "current candidate"), this section is authoritative. Normative format tab
   regional Tier R1 units (since the R5 amendment below: one `0x8C9C3F0F` plot anchor + two plot
   auxiliaries per city) with a Great Works `0x0EAA3965` site + two `0xDA9FC2BA` support units per
   slot, city boxes/proxies/links, `RoadPortal` and edge-marker units; `plan_region`/mount select
-  `UnitOptions::minimal()`, `full()` stays a library/verifier option). Every declared slot gets
+  `UnitOptions::full()` since 0.4.1). Every declared slot gets
   regional site/support units; only attached slots get marker links, connectivity and trade rows.
   New RuleIds: `invalid-great-work`, `invalid-road-network`, `invalid-trade-routes` (then-current counts; the current validator exposes 30 rules, including `retired-city-height` from the R6c amendment, verified by `schema4_rule_matrix` 30/30).
   Authored-EGB city states skip the synthesized per-city tail (`RegionalEgbOutput::cities:
