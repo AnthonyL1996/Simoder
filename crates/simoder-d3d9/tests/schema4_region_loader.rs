@@ -860,15 +860,15 @@ fn a_mixed_size_region_with_a_two_km_city_keeps_the_retail_site0_layout() {
         "every region map stays at the retail 128 region layout side"
     );
     // The authored route network makes the synthesized site-0 state carry its region unit table
-    // (three plot anchors + six plot auxiliaries, no Great Works) and EcoPathSet; the 128 -> 512
-    // resize must preserve both verbatim.
+    // (three plot anchors, six plot auxiliaries and two markers for each of the three city pairs, no
+    // Great Works) and EcoPathSet; the 128 -> 512 resize must preserve both verbatim.
     let (units, consumed) =
         simoder_mods::schema4::SparseUnitTable::parse_prefix(&region_raw[tail..])
             .expect("region unit table");
     assert_eq!(
         units.table.units.len(),
-        9,
-        "three plot anchors + six plot auxiliaries survive the resize"
+        15,
+        "three plot anchors + six plot auxiliaries + six pair markers survive the resize"
     );
     assert_eq!(
         units
@@ -1734,8 +1734,8 @@ fn a_stale_512_side_site0_rewrite_is_restored_from_the_generated_128_side_state(
         "the generated regional state keeps the retail 128-side layout: {generated_sides:?}"
     );
     assert_eq!(
-        generated_transport.units, 9,
-        "three plot anchors + six plot auxiliaries"
+        generated_transport.units, 15,
+        "three plot anchors + six plot auxiliaries + six pair markers"
     );
     assert!(
         generated_transport.paths > 0,
