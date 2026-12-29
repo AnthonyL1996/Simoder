@@ -2426,110 +2426,198 @@ int32_t __cdecl simoder_d3d9_proxy_create_texture(
     return (int32_t)hr;
 }
 
-static IDirect3DSurface9 *g_height_staging = NULL;
-static uintptr_t g_height_staging_dev = 0;
-static uint32_t g_height_staging_w = 0;
-static uint32_t g_height_staging_h = 0;
-static D3DFORMAT g_height_staging_fmt = D3DFMT_UNKNOWN;
+static IDirect3DTexture9 *g_eco_l16_staging = NULL;
+static uintptr_t g_eco_l16_staging_dev = 0;
+static uint32_t g_eco_l16_staging_w = 0;
+static uint32_t g_eco_l16_staging_h = 0;
 
-int32_t __cdecl simoder_d3d9_proxy_upload_height_surface(
-    uintptr_t device_ptr, uintptr_t surface_ptr, const float *norm_heights,
-    uint32_t width, uint32_t height, uint32_t update_staging)
+int32_t __cdecl simoder_d3d9_proxy_inspect_height_surface(
+    uintptr_t surface_ptr, uint32_t *out_w, uint32_t *out_h)
 {
-    IDirect3DDevice9 *device = (IDirect3DDevice9 *)device_ptr;
     IDirect3DSurface9 *dst = (IDirect3DSurface9 *)surface_ptr;
-    IDirect3DSurface9 *prev_rt0 = NULL;
-    IDirect3DSurface9 *backbuf = NULL;
-    int unbound_rt0 = 0;
     D3DSURFACE_DESC desc;
-    D3DLOCKED_RECT locked;
     HRESULT hr;
-    uint32_t row, col;
 
-    if (!device || !dst || width == 0 || height == 0 || width > 4096u || height > 4096u) {
-        return (int32_t)D3DERR_INVALIDCALL;
+    if (!dst || !out_w || !out_h) {
+        return 0;
     }
     simoder_in_proxy_call++;
     hr = IDirect3DSurface9_GetDesc(dst, &desc);
-    if (FAILED(hr) || desc.Width != width || desc.Height != height ||
-        desc.Pool != D3DPOOL_DEFAULT ||
-        (desc.Format != D3DFMT_R32F && desc.Format != D3DFMT_L16)) {
+    simoder_in_proxy_call--;
+    if (SUCCEEDED(hr) && desc.Pool == D3DPOOL_DEFAULT &&
+        (desc.Format == D3DFMT_R32F || desc.Format == D3DFMT_L16) &&
+        desc.Width == desc.Height && desc.Width >= 128u && desc.Width <= 4096u) {
+        *out_w = desc.Width;
+        *out_h = desc.Height;
+        return 1;
+    }
+    return 0;
+}
+
+/**
+ * @summary Upload `D3DFMT_L16` eco-map texels into a live lockable `mpEcoTexture`.
+ * @details Uses sub-rect `LockRect` for `D3DPOOL_MANAGED` / `D3DPOOL_SYSTEMMEM`, full-texture
+ * `D3DLOCK_DISCARD` for dynamic `D3DPOOL_DEFAULT` textures, and a cached `SYSTEMMEM` staging
+ * texture + `UpdateTexture` fallback for non-dynamic non-RT `D3DPOOL_DEFAULT` textures.
+ * @param texture_ptr Live `IDirect3DTexture9*` handle from `cTerrainEcoMap::mpEcoTexture`.
+ * @param width Expected texture width in texels (`1..=4096`).
+ * @param height Expected texture height in texels (`1..=4096`).
+ * @param x0 Dirty sub-rect left texel coordinate.
+ * @param y0 Dirty sub-rect top texel coordinate.
+ * @param rect_w Dirty sub-rect width in texels.
+ * @param rect_h Dirty sub-rect height in texels.
+ * @param full_l16 Row-major `width * height` `uint16_t` eco-map snapshot.
+ * @param out_stage Optional failing stage (`0` ok, `1` desc/pool, `2` staging, `3` lock, `4` update).
+ * @param out_pool Optional output receiving `D3DSURFACE_DESC.Pool`.
+ * @param out_usage Optional output receiving `D3DSURFACE_DESC.Usage`.
+ * @return D3D9 `HRESULT`.
+ */
+int32_t __cdecl simoder_d3d9_proxy_upload_l16_texture(
+    uintptr_t texture_ptr, uint32_t width, uint32_t height,
+    uint32_t x0, uint32_t y0, uint32_t rect_w, uint32_t rect_h,
+    const uint16_t *full_l16,
+    uint32_t *out_stage, uint32_t *out_pool, uint32_t *out_usage)
+{
+    IDirect3DTexture9 *tex = (IDirect3DTexture9 *)texture_ptr;
+    D3DSURFACE_DESC desc;
+    D3DLOCKED_RECT locked;
+    HRESULT hr;
+    uint32_t row;
+
+    if (out_stage) *out_stage = 0;
+    if (out_pool) *out_pool = 0;
+    if (out_usage) *out_usage = 0;
+    if (!tex || !full_l16 || width == 0 || height == 0 || width > 4096u || height > 4096u ||
+        rect_w == 0 || rect_h == 0 || x0 > width || y0 > height ||
+        rect_w > width - x0 || rect_h > height - y0) {
+        return (int32_t)D3DERR_INVALIDCALL;
+    }
+
+    simoder_in_proxy_call++;
+    hr = IDirect3DTexture9_GetLevelDesc(tex, 0, &desc);
+    if (SUCCEEDED(hr)) {
+        if (out_pool) *out_pool = (uint32_t)desc.Pool;
+        if (out_usage) *out_usage = (uint32_t)desc.Usage;
+    }
+    if (FAILED(hr) || desc.Format != D3DFMT_L16 || desc.Width != width || desc.Height != height) {
+        if (out_stage) *out_stage = 1;
         simoder_in_proxy_call--;
         return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
     }
 
-    if (!g_height_staging || g_height_staging_dev != device_ptr ||
-        g_height_staging_w != width || g_height_staging_h != height ||
-        g_height_staging_fmt != desc.Format) {
-        if (g_height_staging) {
-            IDirect3DSurface9_Release(g_height_staging);
-            g_height_staging = NULL;
-        }
-        hr = IDirect3DDevice9_CreateOffscreenPlainSurface(
-            device, width, height, desc.Format, D3DPOOL_SYSTEMMEM, &g_height_staging, NULL);
-        if (FAILED(hr) || !g_height_staging) {
-            simoder_in_proxy_call--;
-            return (int32_t)hr;
-        }
-        g_height_staging_dev = device_ptr;
-        g_height_staging_w = width;
-        g_height_staging_h = height;
-        g_height_staging_fmt = desc.Format;
-        update_staging = 1;
-    }
-
-    if (update_staging && norm_heights) {
-        hr = IDirect3DSurface9_LockRect(g_height_staging, &locked, NULL, 0);
-        if (FAILED(hr) || !locked.pBits) {
-            if (SUCCEEDED(hr)) IDirect3DSurface9_UnlockRect(g_height_staging);
+    if (desc.Pool == D3DPOOL_MANAGED || desc.Pool == D3DPOOL_SYSTEMMEM) {
+        RECT r;
+        r.left = (LONG)x0;
+        r.top = (LONG)y0;
+        r.right = (LONG)(x0 + rect_w);
+        r.bottom = (LONG)(y0 + rect_h);
+        hr = IDirect3DTexture9_LockRect(tex, 0, &locked, &r, 0);
+        if (FAILED(hr) || !locked.pBits || locked.Pitch <= 0 ||
+            (size_t)locked.Pitch < (size_t)rect_w * 2u) {
+            if (SUCCEEDED(hr)) IDirect3DTexture9_UnlockRect(tex, 0);
+            if (out_stage) *out_stage = 3;
             simoder_in_proxy_call--;
             return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
         }
-        if (desc.Format == D3DFMT_R32F) {
-            for (row = 0; row < height; ++row) {
-                memcpy((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch,
-                    norm_heights + (size_t)row * (size_t)width, (size_t)width * 4u);
-            }
-        } else {
-            for (row = 0; row < height; ++row) {
-                uint16_t *out_row = (uint16_t *)((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch);
-                const float *in_row = norm_heights + (size_t)row * (size_t)width;
-                for (col = 0; col < width; ++col) {
-                    float v = in_row[col];
-                    if (v < 0.0f) v = 0.0f;
-                    if (v > 1.0f) v = 1.0f;
-                    out_row[col] = (uint16_t)(v * 65535.0f + 0.5f);
-                }
-            }
+        for (row = 0; row < rect_h; ++row) {
+            memcpy((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch,
+                full_l16 + (size_t)(y0 + row) * (size_t)width + (size_t)x0,
+                (size_t)rect_w * 2u);
         }
-        IDirect3DSurface9_UnlockRect(g_height_staging);
+        IDirect3DTexture9_UnlockRect(tex, 0);
+        simoder_in_proxy_call--;
+        return (int32_t)S_OK;
     }
 
-    if (SUCCEEDED(IDirect3DDevice9_GetRenderTarget(device, 0, &prev_rt0)) && prev_rt0 == dst) {
-        if (SUCCEEDED(IDirect3DDevice9_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backbuf)) && backbuf) {
-            IDirect3DDevice9_SetRenderTarget(device, 0, backbuf);
-            unbound_rt0 = 1;
+    if (desc.Pool == D3DPOOL_DEFAULT && (desc.Usage & D3DUSAGE_DYNAMIC)) {
+        /* D3D9 requires pRect == NULL when using D3DLOCK_DISCARD. */
+        hr = IDirect3DTexture9_LockRect(tex, 0, &locked, NULL, D3DLOCK_DISCARD);
+        if (FAILED(hr) || !locked.pBits || locked.Pitch <= 0 ||
+            (size_t)locked.Pitch < (size_t)width * 2u) {
+            if (SUCCEEDED(hr)) IDirect3DTexture9_UnlockRect(tex, 0);
+            if (out_stage) *out_stage = 3;
+            simoder_in_proxy_call--;
+            return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
         }
+        for (row = 0; row < height; ++row) {
+            memcpy((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch,
+                full_l16 + (size_t)row * (size_t)width,
+                (size_t)width * 2u);
+        }
+        IDirect3DTexture9_UnlockRect(tex, 0);
+        simoder_in_proxy_call--;
+        return (int32_t)S_OK;
     }
-    hr = IDirect3DDevice9_UpdateSurface(device, g_height_staging, NULL, dst, NULL);
-    if (unbound_rt0) IDirect3DDevice9_SetRenderTarget(device, 0, prev_rt0);
-    if (prev_rt0) IDirect3DSurface9_Release(prev_rt0);
-    if (backbuf) IDirect3DSurface9_Release(backbuf);
 
+    if (desc.Pool == D3DPOOL_DEFAULT && !(desc.Usage & D3DUSAGE_RENDERTARGET)) {
+        IDirect3DDevice9 *dev = NULL;
+        hr = IDirect3DTexture9_GetDevice(tex, &dev);
+        if (FAILED(hr) || !dev) {
+            if (out_stage) *out_stage = 1;
+            simoder_in_proxy_call--;
+            return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
+        }
+        if (!g_eco_l16_staging || g_eco_l16_staging_dev != (uintptr_t)dev ||
+            g_eco_l16_staging_w != width || g_eco_l16_staging_h != height) {
+            create_texture_proc create_orig =
+                dispatch_slot ? (create_texture_proc)dispatch_slot(0, 0, SLOT_CREATE_TEXTURE) : NULL;
+            if (g_eco_l16_staging) {
+                IDirect3DTexture9_Release(g_eco_l16_staging);
+                g_eco_l16_staging = NULL;
+            }
+            hr = create_orig
+                ? create_orig(dev, width, height, 1, 0, D3DFMT_L16, D3DPOOL_SYSTEMMEM,
+                    &g_eco_l16_staging, NULL)
+                : IDirect3DDevice9_CreateTexture(dev, width, height, 1, 0, D3DFMT_L16,
+                    D3DPOOL_SYSTEMMEM, &g_eco_l16_staging, NULL);
+            if (FAILED(hr) || !g_eco_l16_staging) {
+                g_eco_l16_staging = NULL;
+                if (out_stage) *out_stage = 2;
+                IDirect3DDevice9_Release(dev);
+                simoder_in_proxy_call--;
+                return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
+            }
+            g_eco_l16_staging_dev = (uintptr_t)dev;
+            g_eco_l16_staging_w = width;
+            g_eco_l16_staging_h = height;
+        }
+        hr = IDirect3DTexture9_LockRect(g_eco_l16_staging, 0, &locked, NULL, 0);
+        if (FAILED(hr) || !locked.pBits || locked.Pitch <= 0 ||
+            (size_t)locked.Pitch < (size_t)width * 2u) {
+            if (SUCCEEDED(hr)) IDirect3DTexture9_UnlockRect(g_eco_l16_staging, 0);
+            if (out_stage) *out_stage = 3;
+            IDirect3DDevice9_Release(dev);
+            simoder_in_proxy_call--;
+            return (int32_t)(FAILED(hr) ? hr : D3DERR_INVALIDCALL);
+        }
+        for (row = 0; row < height; ++row) {
+            memcpy((uint8_t *)locked.pBits + (size_t)row * (size_t)locked.Pitch,
+                full_l16 + (size_t)row * (size_t)width,
+                (size_t)width * 2u);
+        }
+        IDirect3DTexture9_UnlockRect(g_eco_l16_staging, 0);
+        hr = IDirect3DDevice9_UpdateTexture(dev, (IDirect3DBaseTexture9 *)g_eco_l16_staging,
+            (IDirect3DBaseTexture9 *)tex);
+        if (FAILED(hr) && out_stage) *out_stage = 4;
+        IDirect3DDevice9_Release(dev);
+        simoder_in_proxy_call--;
+        return (int32_t)hr;
+    }
+
+    if (out_stage) *out_stage = 1;
     simoder_in_proxy_call--;
-    return (int32_t)hr;
+    return (int32_t)D3DERR_INVALIDCALL;
 }
 
 void __cdecl simoder_d3d9_proxy_release_height_staging(void)
 {
-    if (g_height_staging) {
-        IDirect3DSurface9_Release(g_height_staging);
-        g_height_staging = NULL;
+    if (g_eco_l16_staging) {
+        IDirect3DTexture9_Release(g_eco_l16_staging);
+        g_eco_l16_staging = NULL;
     }
-    g_height_staging_dev = 0;
-    g_height_staging_w = 0;
-    g_height_staging_h = 0;
-    g_height_staging_fmt = D3DFMT_UNKNOWN;
+    g_eco_l16_staging_dev = 0;
+    g_eco_l16_staging_w = 0;
+    g_eco_l16_staging_h = 0;
 }
 
 int32_t __cdecl simoder_d3d9_proxy_patch_control_map_rg(

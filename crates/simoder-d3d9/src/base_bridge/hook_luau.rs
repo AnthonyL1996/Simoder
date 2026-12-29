@@ -475,3 +475,48 @@ pub(super) fn make_live_callback(
         _ => Ok(None),
     }
 }
+
+/// Lock-free native hook callback returning host UTC Unix seconds plus a bounded offset.
+struct HostUnixSecondsCallback {
+    offset_seconds: f64,
+}
+
+impl HookCallback for HostUnixSecondsCallback {
+    fn invoke(
+        &self,
+        _kind: HookKind,
+        _ctx: &mut crate::hooks::HookContext,
+    ) -> Result<CallbackOutcome, HookFault> {
+        let value = super::time_bindings::current_unix_seconds() + self.offset_seconds;
+        Ok(CallbackOutcome::Replace(NativeValue::F64(value)))
+    }
+}
+
+/// Construct a lock-free built-in native callback validated against `target`'s ABI.
+pub(super) fn make_builtin_callback(
+    name: &str,
+    target: &crate::hooks::targets::TargetDescriptor,
+    offset_seconds: Option<f64>,
+) -> mlua::Result<Arc<dyn HookCallback>> {
+    const MAX_OFFSET_SECONDS: f64 = 86_400.0;
+    match name {
+        "hostUnixSeconds" => {
+            if target.return_type() != Some(ValueType::F64) {
+                return Err(runtime_error(format!(
+                    "builtin 'hostUnixSeconds' requires an f64-returning target, got '{}'",
+                    target.id
+                )));
+            }
+            let offset = offset_seconds.unwrap_or(0.0);
+            if !offset.is_finite() || offset.abs() > MAX_OFFSET_SECONDS {
+                return Err(runtime_error(format!(
+                    "builtin 'hostUnixSeconds' offsetSeconds must be finite within -{MAX_OFFSET_SECONDS}..={MAX_OFFSET_SECONDS}"
+                )));
+            }
+            Ok(Arc::new(HostUnixSecondsCallback {
+                offset_seconds: offset,
+            }))
+        }
+        _ => Err(runtime_error(format!("unknown hook builtin '{name}'"))),
+    }
+}

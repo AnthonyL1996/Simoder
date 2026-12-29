@@ -337,6 +337,10 @@ pub enum RegionSeam {
     UpdateHeightMapRel,
     /// `cTerrainHeightMap::UpdateHeightMapAbs` entry (`ret 0x10`, RVA `0x0080_7E80`, 4 stack args).
     UpdateHeightMapAbs,
+    /// `SC::cGraphicsGame::DrawLayer` (`__thiscall`, `ret 0x10`, RVA `0x0027_F3D0`, live VA
+    /// `0x0067_F3D0`). Submits active 3D tool overlays during layer `0x0BB2_9132`, strictly
+    /// inside the 3D scene pass (with Depth-of-Field blur and underneath all EAWebKit UI).
+    GraphicsGameDrawLayer,
     /// `d3dx9_43!D3DXCompileShader` call inside the runtime vertex-compiler wrapper
     /// (RVA `0x0002_2DD4`, VA `0x0042_2DD4`; retail bytes `E8 07 4A 67 00` -> thunk `0x00A9_77E0`).
     ///
@@ -775,6 +779,9 @@ impl RegionSeam {
             // `cTerrainHeightMap::UpdateHeightMapAbs`: `push -1; push 0x00C5AAC6`
             // (RVA 0x0080_7E80, live VA 0x00C0_7E80, `ret 0x10`).
             Self::UpdateHeightMapAbs => (0x0080_7E80, &[0x6A, 0xFF, 0x68, 0xC6, 0xAA, 0xC5, 0x00]),
+            // `SC::cGraphicsGame::DrawLayer`: `mov eax, [esp+8]; sub esp, 0Ch`
+            // (RVA 0x0027_F3D0, live VA 0x0067_F3D0, `__thiscall`, `ret 0x10`, 7B clean stolen).
+            Self::GraphicsGameDrawLayer => (0x0027_F3D0, &[0x8B, 0x44, 0x24, 0x08, 0x83, 0xEC, 0x0C]),
             Self::D3dxCompileShader => (0x0002_2DD4, &[0xE8, 0x07, 0x4A, 0x67, 0x00]),
             // Terrain RenderScript graph initializer prologue: `mov eax,[esp+4]; push esi;
             // mov esi,ecx; mov [esi+0Ch],eax` (RVA 0x0080_27C0, live VA 0x00C0_27C0).
@@ -949,6 +956,7 @@ pub const PATCHED_SEAMS: &[RegionSeam] = &[
     RegionSeam::TextureManagerCreate,
     RegionSeam::UpdateHeightMapRel,
     RegionSeam::UpdateHeightMapAbs,
+    RegionSeam::GraphicsGameDrawLayer,
     RegionSeam::EcoGameGrid,
     RegionSeam::EcoGameBounds,
     RegionSeam::CrubeBasePlayArea,

@@ -54,6 +54,7 @@ const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_APP_SIMODER_SYNC: u32 = 0x8313;
+const WM_APP_SIMODER_WORLD_POINTER: u32 = 0x8314;
 const HTCLIENT: isize = 1;
 const HTCAPTION: isize = 2;
 const VK_LBUTTON: i32 = 0x01;
@@ -63,6 +64,12 @@ const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SIMODER_UI_TIMER_ID: usize = 0x534D_0001;
+const SIMODER_WORLD_HOLD_TIMER_ID: usize = 0x534D_0002;
+const WORLD_DRAG_INTERVAL_MS: u64 = 16;
+const WORLD_HOLD_INTERVAL_MS: u32 = 33;
+const WORLD_HOLD_INITIAL_DELAY_MS: u64 = 180;
+const WORLD_HOLD_REPEAT_MS: u64 = 33;
+const WORLD_DRAG_DEADZONE_PX: i32 = 5;
 /// `DWMWINDOWATTRIBUTE::DWMWA_WINDOW_CORNER_PREFERENCE` from Windows 11 `dwmapi.h`.
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 /// `DWM_WINDOW_CORNER_PREFERENCE::DWMWCP_DEFAULT` (0) and `DWMWCP_DONOTROUND` (1).
@@ -82,6 +89,92 @@ static ORIGINAL_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static DISPATCH_CLOSED: AtomicBool = AtomicBool::new(false);
 static MODAL_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static UI_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static WORLD_POINTER_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static WORLD_TOOL_DRAGGING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct WorldDragState {
+    drag_started: bool,
+    down_ms: u64,
+    last_drag_ms: u64,
+    down_client: [i32; 2],
+    last_hit: [f32; 3],
+}
+
+impl WorldDragState {
+    fn reset_down(&mut self, cx: i32, cy: i32, now_ms: u64, hit: [f32; 3]) {
+        self.drag_started = false;
+        self.down_ms = now_ms;
+        self.last_drag_ms = now_ms;
+        self.down_client = [cx, cy];
+        self.last_hit = hit;
+    }
+
+    fn should_emit_hold_drag(&mut self, now_ms: u64) -> bool {
+        let ready = if !self.drag_started {
+            now_ms.saturating_sub(self.down_ms) >= WORLD_HOLD_INITIAL_DELAY_MS
+        } else {
+            now_ms.saturating_sub(self.last_drag_ms) >= WORLD_HOLD_REPEAT_MS
+        };
+        if ready {
+            self.drag_started = true;
+            self.last_drag_ms = now_ms;
+        }
+        ready
+    }
+
+    fn should_emit_move_drag(&mut self, cx: i32, cy: i32, now_ms: u64) -> bool {
+        if !self.drag_started {
+            let moved = (cx - self.down_client[0]).abs() >= WORLD_DRAG_DEADZONE_PX
+                || (cy - self.down_client[1]).abs() >= WORLD_DRAG_DEADZONE_PX;
+            if !moved {
+                return false;
+            }
+        }
+        if now_ms.saturating_sub(self.last_drag_ms) < WORLD_DRAG_INTERVAL_MS {
+            return false;
+        }
+        self.drag_started = true;
+        self.last_drag_ms = now_ms;
+        true
+    }
+}
+
+static WORLD_DRAG_STATE: Mutex<WorldDragState> = parking_lot::const_mutex(WorldDragState {
+    drag_started: false,
+    down_ms: 0,
+    last_drag_ms: 0,
+    down_client: [0; 2],
+    last_hit: [0.0; 3],
+});
+
+fn is_point_in_game_ui(hwnd: Hwnd, hwnd_val: usize, cx: i32, cy: i32) -> bool {
+    const PROBE: &str = r#"(function(arg){try{var p=JSON.parse(arg);var m=window.gUIManager||(window.scrui&&window.scrui.gUIManager);if(!m||typeof m.IsPointInUI!=="function")return "1";if(m.IsPointInUI(p.x,p.y))return "1";var vx=(p.cw>0&&window.innerWidth>0)?(p.x*window.innerWidth/p.cw):p.x;var vy=(p.ch>0&&window.innerHeight>0)?(p.y*window.innerHeight/p.ch):p.y;var el=document.elementFromPoint?document.elementFromPoint(vx,vy):null;while(el&&el!==document.body&&el!==document.documentElement){if(el.hasAttribute&&(el.hasAttribute("data-simoder-drawer-sidepanel")||el.hasAttribute("data-simoder-slot")||el.hasAttribute("data-simoder-patch")||el.hasAttribute("data-simoder-target")||el.hasAttribute("data-simoder-devtools")))return "1";var cls=(typeof el.className==="string")?el.className:"";if(cls.indexOf("simoder-drawer-sidepanel")!==-1||cls.indexOf("simoder-combobox-portal")!==-1||cls.indexOf("simoder-modal")!==-1||cls.indexOf("simoder-panel")!==-1||cls.indexOf("simoder-custom-")!==-1)return "1";var tag=el.tagName?String(el.tagName).toUpperCase():"";if(tag==="INPUT"||tag==="SELECT"||tag==="BUTTON"||tag==="TEXTAREA"||tag==="OPTION"||tag==="LABEL")return "1";el=el.parentElement||el.parentNode;}return "0";}catch(e){return "1";}})"#;
+    let mut cr = RECT::default();
+    // SAFETY: Queries client bounds of the verified attached `HWND`.
+    let (cw, ch) = if unsafe { GetClientRect(hwnd, &mut cr) } != 0 {
+        ((cr.right - cr.left).max(0), (cr.bottom - cr.top).max(0))
+    } else {
+        (0, 0)
+    };
+    let arg = format!(r#"{{"x":{cx},"y":{cy},"cw":{cw},"ch":{ch}}}"#);
+    match crate::eawebkit_bridge::eval_active_view_script_cached(hwnd_val, PROBE, &arg) {
+        Ok(reply) => reply != "0",
+        Err(_) => true,
+    }
+}
+
+fn current_modifier_flags() -> (bool, bool, bool) {
+    // SAFETY: Queries current modifier key state on the owning window thread.
+    unsafe {
+        (
+            GetAsyncKeyState(VK_SHIFT) < 0,
+            GetAsyncKeyState(VK_CONTROL) < 0,
+            GetAsyncKeyState(VK_MENU) < 0,
+        )
+    }
+}
 static DEV_UI_OVERLAY_STATE: OnceLock<Mutex<DevUiOverlayHitState>> = OnceLock::new();
 static ACTIVE_CALLS: AtomicU32 = AtomicU32::new(0);
 
@@ -529,12 +622,16 @@ unsafe extern "system" fn router_wndproc(
             // SAFETY: Queries current modifier key state on the owning window thread.
             let shift = unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
             if let Some(chord) = format_vk_chord(wparam as u32, ctrl, alt, shift) {
-                let mut q = pending_keybinds().lock();
-                if q.len() < MAX_PENDING_KEYBINDS {
-                    q.push_back(chord);
+                {
+                    let mut q = pending_keybinds().lock();
+                    if q.len() < MAX_PENDING_KEYBINDS {
+                        q.push_back(chord);
+                    }
                 }
+                wake_ui_dispatch_coalesced();
             }
         } else if msg == WM_APP_SIMODER_SYNC || (msg == WM_TIMER && wparam == SIMODER_UI_TIMER_ID) {
+            UI_WAKE_PENDING.store(false, Ordering::Release);
             LAST_TICK_MS.store(crate::win32_console::unix_time_ms(), Ordering::Release);
             drain_pending_js_evals(hwnd_val);
             drain_game_thread_calls(&PENDING_MOD_ACTIONS);
@@ -546,6 +643,64 @@ unsafe extern "system" fn router_wndproc(
             if msg == WM_APP_SIMODER_SYNC {
                 return 0;
             }
+        } else if msg == WM_APP_SIMODER_WORLD_POINTER {
+            WORLD_POINTER_WAKE_PENDING.store(false, Ordering::Release);
+            crate::win32_ui_sync::dispatch_pending_world_pointer_events();
+            return 0;
+        } else if msg == WM_TIMER && wparam == SIMODER_WORLD_HOLD_TIMER_ID {
+            let now_ms = crate::win32_console::unix_time_ms();
+            if !WORLD_TOOL_DRAGGING.load(Ordering::Acquire)
+                || !crate::base_bridge::world_pointer::is_active()
+                || !is_primary_mouse_button_down()
+            {
+                if WORLD_TOOL_DRAGGING.swap(false, Ordering::AcqRel) {
+                    // SAFETY: Kills timer and releases capture acquired on `WM_LBUTTONDOWN`.
+                    unsafe {
+                        let _ = KillTimer(hwnd, SIMODER_WORLD_HOLD_TIMER_ID);
+                        let _ = ReleaseCapture();
+                    }
+                    let [wx, wy, wz] =
+                        crate::region_engine::height_probe::live_raycast_cursor_world()
+                            .unwrap_or(WORLD_DRAG_STATE.lock().last_hit);
+                    crate::region_engine::height_probe::world_overlay::set_cursor_override(None);
+                    let (shift, ctrl, alt) = current_modifier_flags();
+                    crate::base_bridge::world_pointer::push_event(
+                        crate::base_bridge::world_pointer::WorldPointerEvent {
+                            phase: crate::base_bridge::world_pointer::WorldPointerPhase::Up,
+                            x: wx,
+                            y: wy,
+                            z: wz,
+                            shift,
+                            ctrl,
+                            alt,
+                        },
+                    );
+                    wake_world_pointer_dispatch();
+                }
+                return 0;
+            }
+            let emit_hold = WORLD_DRAG_STATE.lock().should_emit_hold_drag(now_ms);
+            if emit_hold {
+                let fallback = WORLD_DRAG_STATE.lock().last_hit;
+                let [wx, wy, wz] = crate::region_engine::height_probe::live_raycast_cursor_world()
+                    .unwrap_or(fallback);
+                crate::region_engine::height_probe::world_overlay::set_cursor_override(None);
+                WORLD_DRAG_STATE.lock().last_hit = [wx, wy, wz];
+                let (shift, ctrl, alt) = current_modifier_flags();
+                crate::base_bridge::world_pointer::push_event(
+                    crate::base_bridge::world_pointer::WorldPointerEvent {
+                        phase: crate::base_bridge::world_pointer::WorldPointerPhase::Drag,
+                        x: wx,
+                        y: wy,
+                        z: wz,
+                        shift,
+                        ctrl,
+                        alt,
+                    },
+                );
+                wake_world_pointer_dispatch();
+            }
+            return 0;
         } else if msg == WM_LBUTTONDOWN {
             if let Some(pos) = client_norm_from_lparam(hwnd, lparam) {
                 let mut st = dev_ui_overlay_state().lock();
@@ -561,6 +716,49 @@ unsafe extern "system" fn router_wndproc(
                     unsafe {
                         let _ = SetCapture(hwnd);
                     }
+                    return 0;
+                }
+            }
+            if crate::base_bridge::world_pointer::is_active()
+                && !MODAL_OVERLAY_ACTIVE.load(Ordering::Acquire)
+            {
+                let cx = (lparam & 0xFFFF) as i16 as i32;
+                let cy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if !is_point_in_game_ui(hwnd, hwnd_val, cx, cy)
+                    && let Some([wx, wy, wz]) =
+                        crate::region_engine::height_probe::live_raycast_cursor_world()
+                {
+                    let now_ms = crate::win32_console::unix_time_ms();
+                    WORLD_TOOL_DRAGGING.store(true, Ordering::Release);
+                    WORLD_DRAG_STATE
+                        .lock()
+                        .reset_down(cx, cy, now_ms, [wx, wy, wz]);
+                    crate::region_engine::height_probe::world_overlay::set_cursor_override(Some([
+                        wx, wy, wz,
+                    ]));
+                    // SAFETY: Captures mouse and arms hold timer on the verified attached `HWND`.
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                        let _ = SetTimer(
+                            hwnd,
+                            SIMODER_WORLD_HOLD_TIMER_ID,
+                            WORLD_HOLD_INTERVAL_MS,
+                            None,
+                        );
+                    }
+                    let (shift, ctrl, alt) = current_modifier_flags();
+                    crate::base_bridge::world_pointer::push_event(
+                        crate::base_bridge::world_pointer::WorldPointerEvent {
+                            phase: crate::base_bridge::world_pointer::WorldPointerPhase::Down,
+                            x: wx,
+                            y: wy,
+                            z: wz,
+                            shift,
+                            ctrl,
+                            alt,
+                        },
+                    );
+                    wake_world_pointer_dispatch();
                     return 0;
                 }
             }
@@ -594,6 +792,50 @@ unsafe extern "system" fn router_wndproc(
                 }
                 return 0;
             }
+            if WORLD_TOOL_DRAGGING.load(Ordering::Acquire) {
+                let router_addr = (router_wndproc as WndProcFn as usize) as isize;
+                // SAFETY: Forward `WM_MOUSEMOVE` first so `cGameUI::GetCursorLocation` tracks the cursor live.
+                let fwd = unsafe {
+                    if orig != 0 && orig != router_addr {
+                        let previous: WNDPROC = std::mem::transmute(orig);
+                        CallWindowProcW(previous, hwnd, msg, wparam, lparam)
+                    } else {
+                        DefWindowProcW(hwnd, msg, wparam, lparam)
+                    }
+                };
+                if crate::base_bridge::world_pointer::is_active() {
+                    let cx = (lparam & 0xFFFF) as i16 as i32;
+                    let cy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    let now_ms = crate::win32_console::unix_time_ms();
+                    let live_hit =
+                        crate::region_engine::height_probe::live_raycast_cursor_world();
+                    if let Some(hit) = live_hit {
+                        WORLD_DRAG_STATE.lock().last_hit = hit;
+                        crate::region_engine::height_probe::world_overlay::set_cursor_override(
+                            Some(hit),
+                        );
+                    }
+                    let emit_move = WORLD_DRAG_STATE
+                        .lock()
+                        .should_emit_move_drag(cx, cy, now_ms);
+                    if emit_move && let Some([wx, wy, wz]) = live_hit {
+                        let (shift, ctrl, alt) = current_modifier_flags();
+                        crate::base_bridge::world_pointer::push_event(
+                            crate::base_bridge::world_pointer::WorldPointerEvent {
+                                phase: crate::base_bridge::world_pointer::WorldPointerPhase::Drag,
+                                x: wx,
+                                y: wy,
+                                z: wz,
+                                shift,
+                                ctrl,
+                                alt,
+                            },
+                        );
+                        wake_world_pointer_dispatch();
+                    }
+                }
+                return fwd;
+            }
         } else if msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED {
             let was_dragging = {
                 let mut st = dev_ui_overlay_state().lock();
@@ -610,6 +852,33 @@ unsafe extern "system" fn router_wndproc(
                     }
                 }
                 wake_ui_dispatch();
+                return 0;
+            }
+            if WORLD_TOOL_DRAGGING.swap(false, Ordering::AcqRel) {
+                // SAFETY: Kills hold timer and releases capture acquired on `WM_LBUTTONDOWN`.
+                unsafe {
+                    let _ = KillTimer(hwnd, SIMODER_WORLD_HOLD_TIMER_ID);
+                    if msg == WM_LBUTTONUP {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                let fallback = WORLD_DRAG_STATE.lock().last_hit;
+                let [wx, wy, wz] = crate::region_engine::height_probe::live_raycast_cursor_world()
+                    .unwrap_or(fallback);
+                crate::region_engine::height_probe::world_overlay::set_cursor_override(None);
+                let (shift, ctrl, alt) = current_modifier_flags();
+                crate::base_bridge::world_pointer::push_event(
+                    crate::base_bridge::world_pointer::WorldPointerEvent {
+                        phase: crate::base_bridge::world_pointer::WorldPointerPhase::Up,
+                        x: wx,
+                        y: wy,
+                        z: wz,
+                        shift,
+                        ctrl,
+                        alt,
+                    },
+                );
+                wake_world_pointer_dispatch();
                 return 0;
             }
         }
@@ -836,12 +1105,15 @@ fn detach_bound_window(hwnd_val: usize) {
     }
     CURRENT_TID.store(0, Ordering::Release);
     LAST_TICK_MS.store(0, Ordering::Release);
+    UI_WAKE_PENDING.store(false, Ordering::Release);
+    WORLD_TOOL_DRAGGING.store(false, Ordering::Release);
     MODAL_OVERLAY_ACTIVE.store(false, Ordering::Release);
     let orig = ORIGINAL_WNDPROC.swap(0, Ordering::AcqRel);
     let hwnd = hwnd_val as Hwnd;
     // SAFETY: Detaches only if our `router_wndproc` remains topmost.
     unsafe {
         let _ = KillTimer(hwnd, SIMODER_UI_TIMER_ID);
+        let _ = KillTimer(hwnd, SIMODER_WORLD_HOLD_TIMER_ID);
         let _ = RemovePropW(hwnd, prop_name().as_ptr());
         if IsWindow(hwnd) != 0 {
             let router_ptr: WndProcFn = router_wndproc;
@@ -973,6 +1245,28 @@ pub fn wake_ui_dispatch() {
     }
 }
 
+/// Coalesced variant of [`wake_ui_dispatch`]: posts at most one `WM_APP_SIMODER_SYNC` until
+/// the game window thread begins draining the current turn.
+pub(crate) fn wake_ui_dispatch_coalesced() {
+    if !UI_WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        wake_ui_dispatch();
+    }
+}
+
+/// Coalesced wake for world-pointer events that bypasses EAWebKit UI sync.
+pub(crate) fn wake_world_pointer_dispatch() {
+    let hwnd_val = CURRENT_HWND.load(Ordering::Acquire);
+    if hwnd_val != 0
+        && !DISPATCH_CLOSED.load(Ordering::Acquire)
+        && !WORLD_POINTER_WAKE_PENDING.swap(true, Ordering::AcqRel)
+    {
+        // SAFETY: Non-blocking `PostMessageW` to currently bound game window.
+        unsafe {
+            let _ = PostMessageW(hwnd_val as Hwnd, WM_APP_SIMODER_WORLD_POINTER, 0, 0);
+        }
+    }
+}
+
 /// Prevent further game dispatch without waiting on locks that the faulting thread may hold.
 pub(crate) fn stop_window_dispatch_after_fault() {
     DISPATCH_CLOSED.store(true, Ordering::Release);
@@ -982,6 +1276,9 @@ pub(crate) fn stop_window_dispatch_after_fault() {
 /// Detach our window hook if topmost, stop timers, and reject further UI callbacks.
 pub fn shutdown_window_dispatch() {
     stop_window_dispatch_after_fault();
+    UI_WAKE_PENDING.store(false, Ordering::Release);
+    WORLD_POINTER_WAKE_PENDING.store(false, Ordering::Release);
+    WORLD_TOOL_DRAGGING.store(false, Ordering::Release);
     *callback_slot().lock() = None;
     reject_game_thread_calls(&PENDING_MOD_ACTIONS);
     reject_game_thread_calls(&PENDING_GAME_OPERATIONS);
@@ -1000,6 +1297,7 @@ pub fn shutdown_window_dispatch() {
     // SAFETY: Detaches only if our `router_wndproc` remains topmost.
     unsafe {
         let _ = KillTimer(hwnd, SIMODER_UI_TIMER_ID);
+        let _ = KillTimer(hwnd, SIMODER_WORLD_HOLD_TIMER_ID);
         let _ = RemovePropW(hwnd, prop_name().as_ptr());
         if IsWindow(hwnd) != 0 {
             let router_ptr: WndProcFn = router_wndproc;
@@ -1148,5 +1446,29 @@ mod tests {
             let expected = simoder_mods::KeyChord::parse(raw).unwrap().canonical();
             assert_eq!(format_vk_chord(vk, false, false, false).as_deref(), Some(expected.as_str()));
         }
+    }
+
+    #[test]
+    fn world_drag_state_filters_quick_click_and_allows_hold_and_move() {
+        let mut quick = WorldDragState::default();
+        quick.reset_down(100, 100, 1_000, [0.0, 0.0, 0.0]);
+        assert!(!quick.should_emit_hold_drag(1_050));
+        assert!(!quick.should_emit_hold_drag(1_075));
+        assert!(!quick.should_emit_move_drag(102, 101, 1_075));
+        assert!(!quick.drag_started);
+
+        let mut hold = WorldDragState::default();
+        hold.reset_down(100, 100, 1_000, [0.0, 0.0, 0.0]);
+        assert!(!hold.should_emit_hold_drag(1_179));
+        assert!(hold.should_emit_hold_drag(1_180));
+        assert!(!hold.should_emit_hold_drag(1_212));
+        assert!(hold.should_emit_hold_drag(1_213));
+
+        let mut drag = WorldDragState::default();
+        drag.reset_down(100, 100, 1_000, [0.0, 0.0, 0.0]);
+        assert!(!drag.should_emit_move_drag(104, 104, 1_050));
+        assert!(drag.should_emit_move_drag(105, 100, 1_050));
+        assert!(!drag.should_emit_move_drag(108, 100, 1_065));
+        assert!(drag.should_emit_move_drag(110, 100, 1_066));
     }
 }

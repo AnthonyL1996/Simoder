@@ -675,6 +675,110 @@ fn registration_options_reject_malformed_or_duplicate_values() {
     reset_global();
 }
 #[test]
+fn builtin_host_unix_seconds_is_lock_free_and_validated() {
+    let _guard = crate::hooks_native::NATIVE_HOOKS_TEST_LOCK.lock();
+    reset_global();
+    let lua = Lua::new();
+    expose(&lua, "hooks", owner(1), HookHost::Staging);
+    lua.load(
+        r#"
+            local function expect_error(label, fn)
+                local ok = pcall(fn)
+                assert(not ok, label .. " must be rejected")
+            end
+            expect_error("both handler and builtin", function()
+                hooks.install({
+                    target = "clock.SimCity.appTimeCallback",
+                    kind = "override",
+                    handler = function() return 0 end,
+                    builtin = "hostUnixSeconds",
+                })
+            end)
+            expect_error("unknown builtin", function()
+                hooks.install({
+                    target = "clock.SimCity.appTimeCallback",
+                    kind = "override",
+                    builtin = "doesNotExist",
+                })
+            end)
+            expect_error("non-f64 target", function()
+                hooks.install({
+                    target = "zoningGridInit",
+                    kind = "post",
+                    builtin = "hostUnixSeconds",
+                })
+            end)
+            expect_error("data hook with builtin", function()
+                hooks.install({
+                    target = "clock.EAWebKit.lastTime",
+                    kind = "data",
+                    builtin = "hostUnixSeconds",
+                })
+            end)
+            expect_error("out-of-range offset", function()
+                hooks.install({
+                    target = "clock.SimCity.appTimeCallback",
+                    kind = "override",
+                    builtin = "hostUnixSeconds",
+                    offsetSeconds = 999999,
+                })
+            end)
+            local rec = hooks.install({
+                target = "clock.SimCity.appTimeCallback",
+                kind = "override",
+                key = "builtin-test",
+                builtin = "hostUnixSeconds",
+                offsetSeconds = 12.5,
+            })
+            assert(rec.id ~= nil, "builtin hook id returned")
+            hooks.remove(rec.id)
+        "#,
+    )
+    .exec()
+    .expect("builtin validation");
+
+    let target = resolve_target_or_seam("clock.SimCity.appTimeCallback").expect("clock target");
+    let cb = super::super::hook_luau::make_builtin_callback("hostUnixSeconds", target, Some(12.5))
+        .expect("make_builtin_callback");
+    let reg = crate::hooks::HookRegistry::without_installer();
+    let hook_owner = crate::hooks::types::HookOwner::with_origin(
+        "test.hooks.own".to_owned(),
+        1,
+        crate::hooks::types::OwnerOrigin::Script,
+    )
+    .expect("owner");
+    reg.install(crate::hooks::types::HookDescriptor {
+        seam: target.seam,
+        kind: HookKind::Override,
+        owner: hook_owner,
+        key: Some("builtin-dispatch".to_owned()),
+        priority: 0,
+        callback: Some(cb),
+    })
+    .expect("install builtin");
+    let frame = HookFrame::new(target, 0, Vec::new()).expect("frame");
+    let before = super::super::time_bindings::current_unix_seconds() + 12.5;
+    let outcome = reg.dispatch_with(
+        ids::CLOCK_SIMCITY_TIME_CALLBACK,
+        frame,
+        |frame: &mut HookFrame| frame.set_body_return(NativeValue::F64(0.0)),
+    );
+    let after = super::super::time_bindings::current_unix_seconds() + 12.5;
+    assert!(outcome.fatal.is_none(), "{:?}", outcome.fatal);
+    assert!(outcome.faults.is_empty(), "{:?}", outcome.faults);
+    match outcome.frame.get_return() {
+        Some(NativeValue::F64(val)) => {
+            assert!(
+                val >= before - 0.1 && val <= after + 0.1,
+                "expected {val} in [{before}, {after}]"
+            );
+        }
+        other => panic!("expected Some(F64), got {other:?}"),
+    }
+    reset_global();
+}
+
+#[test]
 fn base_capability_is_not_given_hook_registration() {
     let lua = Lua::new();
     let error = build_hooks_api(&lua, EngineOwner::Base, live())

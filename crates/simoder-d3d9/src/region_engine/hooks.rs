@@ -315,6 +315,7 @@ type TextureManagerCreateFn =
     unsafe extern "thiscall" fn(usize, u32, u32, u32, u32, u32, u32, u32, u32);
 type UpdateHeightMapRelFn = unsafe extern "thiscall" fn(usize, u32, u32, u32, u32, u32);
 type UpdateHeightMapAbsFn = unsafe extern "thiscall" fn(usize, u32, u32, u32, u32);
+type GraphicsGameDrawLayerFn = unsafe extern "thiscall" fn(usize, u32, u32, usize, usize);
 
 static ORIG_SEND_REGION_LOAD_RESULT: OnceLock<SendRegionLoadResultFn> = OnceLock::new();
 static ORIG_END_REGION_LOAD: OnceLock<EndRegionLoadFn> = OnceLock::new();
@@ -324,6 +325,7 @@ static ORIG_CAMERA_BASE_UPDATE: OnceLock<CameraBaseUpdateFn> = OnceLock::new();
 static ORIG_TEXTURE_MANAGER_CREATE: OnceLock<TextureManagerCreateFn> = OnceLock::new();
 static ORIG_UPDATE_HEIGHT_MAP_REL: OnceLock<UpdateHeightMapRelFn> = OnceLock::new();
 static ORIG_UPDATE_HEIGHT_MAP_ABS: OnceLock<UpdateHeightMapAbsFn> = OnceLock::new();
+static ORIG_GRAPHICS_GAME_DRAW_LAYER: OnceLock<GraphicsGameDrawLayerFn> = OnceLock::new();
 
 #[derive(Clone, Copy)]
 struct SavedCurveEndpoints {
@@ -524,6 +526,30 @@ unsafe extern "thiscall" fn observe_update_height_map_abs(
         }
     }
     super::height_probe::exit_height_map_rel();
+}
+
+/// Entry observer for `SC::cGraphicsGame::DrawLayer` (`RVA 0x0027_F3D0`, `__thiscall`, `ret 0x10`).
+///
+/// Submits active 3D tool overlays during layer `0x0BB2_9132`, right alongside retail tools
+/// (`cToolPlop::Draw`, `cToolPathPlacer::Draw`, `cToolBulldozer::Draw`) so they receive native
+/// Depth-of-Field blur and composite strictly underneath all EAWebKit UI.
+// SAFETY: Reached only through the verified `E9` detour at `0x0067_F3D0` (`__thiscall`, `ret 0x10`).
+unsafe extern "thiscall" fn observe_graphics_game_draw_layer(
+    this: usize,
+    a1: u32,
+    layer_id: u32,
+    viewers: usize,
+    stats: usize,
+) {
+    if let Some(orig) = ORIG_GRAPHICS_GAME_DRAW_LAYER.get() {
+        // SAFETY: Forwards exact `__thiscall` arguments to the verified trampoline.
+        unsafe {
+            orig(this, a1, layer_id, viewers, stats);
+        }
+    }
+    if layer_id == 0x0BB2_9132 && viewers != 0 && stats != 0 {
+        super::height_probe::world_overlay::render_in_tool_layer(viewers, stats);
+    }
 }
 
 /// Native instance-gate adopter: activate the profile provisioned for the state being initialized.
@@ -1046,7 +1072,9 @@ unsafe extern "thiscall" fn observe_forest_top_down_textures(this: usize, arg1: 
 unsafe extern "thiscall" fn observe_terrain_page_update(this: usize, arg1: u32, arg2: u32) {
     use super::forest_rt::{PAGE_DIRTY_OFFSET, PAGE_LOAD_STAGE_OFFSET, forest_page_needs_dirty};
 
-    if global_region_registry().is_custom_active() {
+    let forest_active = global_region_registry().is_custom_active();
+    let terrain_restamp = super::height_probe::should_restamp_terrain_page();
+    if forest_active || terrain_restamp {
         // SAFETY: `this` is the live `cTerrainPage` receiver passed in ECX to the verified
         // `10.3.6.0` `cTerrainPage::Update` entry; `+0x44` is its verified u32 load-stage field and
         // `+0x54` its verified dirty byte. Both are direct in-process accesses on the same render
@@ -1054,7 +1082,9 @@ unsafe extern "thiscall" fn observe_terrain_page_update(this: usize, arg1: u32, 
         let stage = unsafe {
             std::ptr::read_unaligned(this.wrapping_add(PAGE_LOAD_STAGE_OFFSET) as *const u32)
         };
-        if forest_page_needs_dirty(stage, false) {
+        if (forest_active && forest_page_needs_dirty(stage, false))
+            || (terrain_restamp && stage != 0)
+        {
             // SAFETY: Same live receiver and verified dirty-byte offset; the page is owned by
             // the render thread until the retail Update body runs below.
             unsafe {
