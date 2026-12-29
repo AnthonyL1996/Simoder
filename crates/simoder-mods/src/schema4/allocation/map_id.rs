@@ -91,13 +91,24 @@ impl MapIdNumbers {
     }
 }
 
-/// Refusal of a new map with an id, one of whose numbers belongs to another map.
+/// Refusal of a map with an id when a number it still needs belongs to another map.
 pub(super) fn map_id_conflict(
     claimant: &Claimant,
     map_id: &str,
     space: AllocationSpace,
     value: u32,
+    state: &AllocationState,
 ) -> Box<AllocationConflict> {
+    let pins = match space {
+        AllocationSpace::RegionSlot => &state.region_slots,
+        AllocationSpace::Environment => &state.environments,
+        AllocationSpace::BoxSlot => &state.box_slots,
+        AllocationSpace::CityUid => &state.city_uids,
+    };
+    let holder = pins
+        .iter()
+        .find(|&(_, &pinned)| pinned == value)
+        .map_or("another new map", |(key, _)| key);
     Box::new(AllocationConflict {
         kind: ConflictKind::MapId {
             map_id: map_id.to_owned(),
@@ -107,8 +118,9 @@ pub(super) fn map_id_conflict(
         winner: None,
         loser: claimant.clone(),
         resolution: format!(
-            "'{}' was not loaded: its id '{map_id}' gives {space} {value}, which another map \
-             already uses. Nothing was changed. Ask the maker of the map for another id",
+            "'{}' was not loaded: its id '{map_id}' gives {space} {value}, which '{holder}' \
+             already has on this PC. Nothing was changed. Two maps can't share an id; the maker of \
+             a map that isn't released yet can choose another one",
             claimant.region
         ),
     })

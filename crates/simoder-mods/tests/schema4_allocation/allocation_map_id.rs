@@ -74,6 +74,7 @@ fn a_map_that_people_play_keeps_its_numbers_when_it_gets_or_loses_an_id() {
     for (before, after) in [
         (plain("map"), with_id("map", "poznan")),
         (with_id("map", "poznan"), with_id("map", "other-id")),
+        (with_id("map", "poznan"), plain("map")),
     ] {
         let mut state = AllocationState::default();
         let first = run(&[before], &mut state);
@@ -82,6 +83,7 @@ fn a_map_that_people_play_keeps_its_numbers_when_it_gets_or_loses_an_id() {
             let (old, new) = (get(&first, "map"), get(&report, "map"));
             assert_eq!(old.region_slot, new.region_slot);
             assert_eq!(old.cities, new.cities);
+            assert_eq!(old.great_work_uids, new.great_work_uids);
         }
     }
 }
@@ -108,7 +110,7 @@ fn a_new_map_with_a_number_of_another_map_is_refused_and_changes_nothing() {
         let report = allocate_regions(&requests, &state);
         let conflict = failure(&report, get(&report, "copy"));
         assert_eq!(conflict.id(), "map-id");
-        assert!(conflict.resolution.contains("'copy' was not loaded"));
+        assert!(conflict.resolution.contains("which 'map' already has"));
         assert_eq!(state.apply(&report), state);
         if requests.len() == 2 {
             assert_eq!(uids(get(&report, "map")), UIDS);

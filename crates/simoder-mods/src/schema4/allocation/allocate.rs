@@ -170,7 +170,7 @@ pub fn allocate_regions(
         let by_id = map_id::MapIdNumbers::of(request, state);
         let taken = |space, value| {
             let map_id = request.map_id.as_deref().unwrap_or_default();
-            map_id::map_id_conflict(&region_claimant, map_id, space, value)
+            map_id::map_id_conflict(&region_claimant, map_id, space, value, state)
         };
         let shared_plot_low = request.shared_plot && !legacy_high_pins;
         let shared_plot_anchor_high = u32::try_from(request.cities.len())
@@ -363,19 +363,23 @@ pub fn allocate_regions(
                     .and_then(|uid| uid.checked_add(1));
                 let mut great_work_uids = Vec::with_capacity(request.great_work_count);
                 for index in 0..request.great_work_count {
+                    // A stored uid stays, also when the map lost or changed its id. The filter
+                    // skips the pin of a city that happens to be named like one.
+                    let key = map_id::great_work_key(&request.region, index);
+                    let pinned = state.city_uids.get(&key).copied().filter(|&uid| {
+                        !request.shared_plot
+                            && allocated_cities.iter().all(|city| city.city_uid != uid)
+                    });
+                    if let Some(uid) = pinned {
+                        great_work_uids.push(uid);
+                        continue;
+                    }
                     if let Some(numbers) = &by_id {
-                        let key = map_id::great_work_key(&request.region, index);
-                        let uid = match state.city_uids.get(&key) {
-                            Some(&uid) => uid,
-                            None => {
-                                let uid = numbers.great_work_uids[index];
-                                if used_uids.contains(&uid) {
-                                    return Err(taken(AllocationSpace::CityUid, uid));
-                                }
-                                used_uids.push(uid);
-                                uid
-                            }
-                        };
+                        let uid = numbers.great_work_uids[index];
+                        if used_uids.contains(&uid) {
+                            return Err(taken(AllocationSpace::CityUid, uid));
+                        }
+                        used_uids.push(uid);
                         great_work_uids.push(uid);
                         continue;
                     }

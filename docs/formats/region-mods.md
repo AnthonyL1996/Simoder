@@ -176,14 +176,16 @@ follow from the id and the city name, which online play needs.
   bytes of the hash read big-endian. `<item>` is `region` (region slot, `16384..=0x000F_FFFF`),
   `city/<name>` or `great-work/<index>` (uids, `100000..1000000`). When two items of one map get the
   same uid, the later one takes the next; cities by name come first. A city's environment is
-  `0x5350_0000` plus its uid. Box slots, which only count inside a region, stay as without an id.
+  `0x5350_0000` plus its uid. Box slots, which only count inside a region, are given out as
+  without an id; they can differ between PCs when a city was added after the release.
 - **A map that this PC numbered before without the id keeps its numbers**, so cities people already
   play stay as they are. Such a PC doesn't match the others; a server must compare the numbers.
-- A new map is refused with the conflict `map-id` when another map, also one that is switched off,
-  has one of its numbers. The other map keeps it. For two maps with ten numbers each the chance is
+  Without `region_slots.toon` and `allocation-state.toon` Simoder can't know them, and the id counts.
+- A new map is refused with the conflict `map-id` when another map, also one that was removed, has
+  one of its numbers. The other map keeps it. For two maps with ten numbers each the chance is
   about 1 in 9,000.
-- Choose the id before the first release and never change it, nor the city names or the order of the
-  Great Works.
+- Choose the id before the first release and never change it, nor the names of the region and
+  cities or the order of the Great Works.
 - `mapId` can't be combined with `shared-plot.toml` or with a city name that starts with
   `great-work.` (`invalid-manifest`). Simoder versions without `mapId` refuse the map
   (`unknown-field`).
