@@ -29,7 +29,7 @@ one city could hold the same id twice, and the region state had no pair markers 
 - Every city state with authored roads gets one junction. Where a city spur or access piece leaves
   the highway, it stands on that node, and the road portal moves out to the first crossing at 800 m or more
   (`RoadNetwork::highway_entry`), as in the retail first states. With the two units close together,
-  bought power and water did not reach a new city. A road without such a node gets the junction 60 m
+  most bought power did not reach the buildings of a new city. A road without such a node gets the junction 60 m
   outside the city border, or nearer when the road ends sooner, and keeps its portal
   (`RoadNetwork::highway_junction`); bought power and water may not arrive there. Synthesis fails
   with `MissingHighwayJunction` if there is no place for it.
