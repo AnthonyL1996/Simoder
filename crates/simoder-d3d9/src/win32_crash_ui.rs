@@ -4,18 +4,20 @@
 //! with buttons to copy the shareable anonymous report, open the crash/log folders, or close.
 
 use std::ffi::c_void;
-use std::os::windows::ffi::OsStringExt;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use simoder_crash::validate_shareable_redaction;
 
 use crate::win32_cstr::to_wide_null;
 use crate::win32_native::open_url_in_browser;
+use crate::win32_rundll32::{
+    CrashViewRequest, MAX_CRASH_REQUEST_BYTES, rundll32_arguments, write_latest_report,
+};
 use crate::win32_semantic_abi::copy_text_to_clipboard;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, HBRUSH, UpdateWindow};
@@ -24,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgItem, GetMessageW,
     GetSystemMetrics, IsDialogMessageW, LoadCursorW, MSG, MessageBoxW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, WNDCLASSEXW,
+    WS_EX_TOPMOST,
 };
 
 type HWnd = HWND;
@@ -31,7 +34,6 @@ type HMenu = windows_sys::Win32::UI::WindowsAndMessaging::HMENU;
 type HBrush = HBRUSH;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
-const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
@@ -292,104 +294,98 @@ unsafe extern "system" fn crash_window_proc(
     }
 }
 
-/// Everything the crash window shows, handed to the viewer process as a JSON file.
-#[derive(Serialize, Deserialize)]
-struct CrashViewRequest {
-    title: String,
-    header_text: String,
-    shareable_text: String,
-    crash_dir: PathBuf,
-    log_dir: PathBuf,
-}
-
 /// Show the crash window in a process of its own, so the dialog remains responsive even after OOM
 /// or UI-thread corruption inside the faulted x86 game process.
 ///
-/// The process is `rundll32.exe` with this same DLL, like the TypeScript compiler worker.
+/// The process is `rundll32.exe` with this same DLL, receiving [`CrashViewRequest`] over `stdin`.
 fn launch_external_crash_viewer(request: &CrashViewRequest) -> bool {
     use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     if validate_shareable_redaction(&request.shareable_text).is_err() {
         return false;
     }
+    let fallback_dir = std::env::temp_dir().join("simoder-crashes");
+    let effective_crash_dir = if write_latest_report(&request.crash_dir, &request.shareable_text) {
+        request.crash_dir.clone()
+    } else if write_latest_report(&fallback_dir, &request.shareable_text) {
+        fallback_dir
+    } else {
+        return false;
+    };
+    let effective_request = CrashViewRequest {
+        title: request.title.clone(),
+        header_text: request.header_text.clone(),
+        shareable_text: request.shareable_text.clone(),
+        crash_dir: effective_crash_dir,
+        log_dir: request.log_dir.clone(),
+    };
     let (Some(dll), Ok(system), Ok(json)) = (
         crate::win32_loader::proxy_module_path(),
         crate::typescript_worker::system_directory(),
-        serde_json::to_vec(request),
+        serde_json::to_vec(&effective_request),
     ) else {
         return false;
     };
-    let fallback_dir = std::env::temp_dir().join("simoder-crashes");
-    let Some(request_path) = [&request.crash_dir, &fallback_dir]
-        .into_iter()
-        .find_map(|dir| {
-            let path = dir.join("viewer-request.json");
-            std::fs::create_dir_all(dir).ok()?;
-            std::fs::write(&path, &json).ok()?;
-            // Plain text next to it, for readers without the window.
-            let _ = std::fs::write(dir.join("crash-report-latest.txt"), &request.shareable_text);
-            Some(path)
-        })
-    else {
+    if json.len() > MAX_CRASH_REQUEST_BYTES {
         return false;
-    };
+    }
 
-    // rundll32 needs its own quoting: "<dll>",<entry> <argument>. The name goes without its W:
-    // rundll32 adds that itself, and passes the argument as ANSI text to a name it finds as written.
-    let mut arguments = std::ffi::OsString::from("\"");
-    arguments.push(&dll);
-    arguments.push("\",SimoderCrashReport ");
-    arguments.push(&request_path);
-    std::process::Command::new(system.join("rundll32.exe"))
+    let arguments = rundll32_arguments(&dll, "SimoderCrashReportW");
+    let Ok(mut child) = std::process::Command::new(system.join("rundll32.exe"))
         .raw_arg(arguments)
         .current_dir(&system)
-        // The developer console may be gone by now, and its standard handles with it.
-        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        // Pass the request over stdin so no temp JSON file or command-line path escaping is needed.
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .is_ok()
+    else {
+        return false;
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        return false;
+    };
+    stdin.write_all(&json).is_ok()
 }
 
-/// Show the crash window for a request file. Entry point of the viewer process.
+/// Show the crash window for a [`CrashViewRequest`] received over `stdin`. Entry point of the
+/// detached viewer process.
 /// _window: Unused rundll32 callback window.
 /// _instance: Unused DLL instance.
-/// command: Path of the request file.
+/// _command: Unused command line; the request is received over `stdin`.
 /// _show: Unused display mode.
 ///
 /// # Safety
 ///
-/// `command` must be null or point to a NUL-terminated UTF-16 string, as rundll32 passes it.
+/// Standard `rundll32.exe` `EntryPointW` signature (`HWND, HINSTANCE, LPWSTR, int`).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SimoderCrashReportW(
     _window: isize,
     _instance: isize,
-    command: *const u16,
+    _command: *const u16,
     _show: i32,
 ) {
-    if command.is_null() {
-        return;
-    }
-    // SAFETY: rundll32 passes the NUL-terminated rest of its command line.
-    let command = unsafe {
-        let length = (0..).take_while(|&i| *command.add(i) != 0).count();
-        std::ffi::OsString::from_wide(std::slice::from_raw_parts(command, length))
-    };
     let _ = std::panic::catch_unwind(|| {
-        let command = command.to_string_lossy();
-        let path = Path::new(command.trim());
-        let request = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<CrashViewRequest>(&bytes).ok());
-        if let Some(request) = request {
-            // It holds full folder paths, and people share this folder.
-            let _ = std::fs::remove_file(path);
+        let mut bytes = Vec::new();
+        let read_ok = std::io::stdin()
+            .take((MAX_CRASH_REQUEST_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_ok();
+        let request = if read_ok && bytes.len() <= MAX_CRASH_REQUEST_BYTES {
+            serde_json::from_slice::<CrashViewRequest>(&bytes).ok()
+        } else {
+            None
+        };
+        if let Some(request) = request
+            && validate_shareable_redaction(&request.shareable_text).is_ok()
+        {
             run_crash_window(request);
         } else {
-            let folder = path.parent().unwrap_or(path).display();
-            let text = crash_ui_wide(format!(
-                "SimCity stopped because of an error, but its report can't be shown. Look for it in:\n{folder}"
-            ));
+            let text = crash_ui_wide(
+                "SimCity stopped because of an error, but its crash report viewer could not read the report.",
+            );
             let title = crash_ui_wide("Simoder Crash Report");
             // SAFETY: Both strings are NUL-terminated and outlive the call.
             unsafe {

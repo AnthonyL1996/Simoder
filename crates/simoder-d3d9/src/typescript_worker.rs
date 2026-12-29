@@ -175,9 +175,11 @@ fn start_with_dll(
     let application = to_wide_null(executable.as_os_str())?;
     let mut command_line = std::ffi::OsString::from("\"");
     command_line.push(&executable);
-    command_line.push("\" \"");
-    command_line.push(dll);
-    command_line.push("\",SimoderTypeScriptCompilerW");
+    command_line.push("\" ");
+    command_line.push(crate::win32_rundll32::rundll32_arguments(
+        dll,
+        "SimoderTypeScriptCompilerW",
+    ));
     let mut command = to_wide_null(&command_line)?;
     let working = to_wide_null(system.as_os_str())?;
     // SAFETY: All pointers refer to live, initialized buffers and the inherited-handle allowlist.
