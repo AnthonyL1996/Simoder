@@ -38,7 +38,29 @@ fn main() {
             build.define("SIMODER_ALIAS_SELFTEST", None);
         }
         build.compile("simoder_d3d9_frame");
+        embed_version_info().expect("version information needs rc.exe of the Windows SDK");
     }
+}
+
+/// Put name, version and licence under Properties > Details of the DLL. The version numbers come
+/// from the crate version.
+///
+/// # Errors
+///
+/// Returns the resource compiler's error.
+fn embed_version_info() -> std::io::Result<()> {
+    let mut info = winresource::WindowsResource::new();
+    info.set_language(0x0409); // English
+    info.set_version_info(winresource::VersionInfo::FILETYPE, 2); // a DLL
+    info.set("ProductName", "Simoder");
+    info.set("FileDescription", "Simoder, mod loader for SimCity (2013)");
+    info.set("InternalName", "simoder_d3d9");
+    info.set("OriginalFilename", "d3d9.dll");
+    info.set(
+        "LegalCopyright",
+        "Copyright (c) Simoder contributors, MIT License",
+    );
+    info.compile()
 }
 
 /// Parse `header` and write the Rust projection to `output`.

@@ -302,6 +302,7 @@ versions are pinned in `Cargo.lock`:
 | shlex | 1.3.0 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/shlex/1.3.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/shlex/2.0.1 |
 | version_check | 0.9.5 | MIT/Apache-2.0 | MIT | https://crates.io/crates/version_check/0.9.5 |
+| winresource | 0.1.34 | MIT | MIT | https://crates.io/crates/winresource/0.1.34 |
 | which | 8.0.6 | MIT | MIT | https://crates.io/crates/which/8.0.6 |
 
 - **Luau 0.748** is compiled into the DLL from `luau0-src 0.24.1+luau748` (MIT). Copyright

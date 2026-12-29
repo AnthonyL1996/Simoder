@@ -285,7 +285,8 @@ fn run_bootstrap_worker() {
             );
 
             let summary = format!(
-                "Simoder runtime initialized: pid={} exe='{}' mods_dir='{}' enabled={} dev_mode={} build_verified={} console_enabled={} console_active={} level={}",
+                "Simoder {} runtime initialized: pid={} exe='{}' mods_dir='{}' enabled={} dev_mode={} build_verified={} console_enabled={} console_active={} level={}",
+                env!("CARGO_PKG_VERSION"),
                 std::process::id(),
                 executable_path.display(),
                 config.mods_dir,

@@ -72,6 +72,7 @@ fn redacts_forward_slash_handles_multibyte_utf8_and_validates_shareable_schema()
     ));
 
     let report = CrashReport {
+        simoder_version: "1.2.3".to_string(),
         summary: redact_sensitive_text(r#"Fault at C:\Users\alice\bin"#),
         frames: vec!["simoder_d3d9!init".to_string()],
         redacted_notes: redact_sensitive_text("Bearer token_xyz"),
@@ -85,6 +86,18 @@ fn redacts_forward_slash_handles_multibyte_utf8_and_validates_shareable_schema()
     let json = report.to_shareable_json().unwrap();
     let decoded: CrashReport = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, report);
+    assert!(
+        report
+            .to_shareable_text()
+            .unwrap()
+            .contains("\nSimoder Version: 1.2.3\n")
+    );
+
+    // A report from before the version field stays readable.
+    let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+    old.as_object_mut().unwrap().remove("simoder_version");
+    let old: CrashReport = serde_json::from_value(old).unwrap();
+    assert!(!old.to_shareable_text().unwrap().contains("Simoder Version"));
 }
 
 #[test]
