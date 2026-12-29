@@ -311,7 +311,7 @@ fn exchange(
     response.map_err(|error| format!("TypeScript compilation failed: {error}"))
 }
 
-fn system_directory() -> Result<PathBuf, String> {
+pub(crate) fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = vec![0u16; 32768];
     // SAFETY: The buffer is writable and its size is supplied correctly.
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;

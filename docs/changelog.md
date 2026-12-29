@@ -57,6 +57,16 @@ claim-map change in this pass.
 
 
 
+### Crash window without PowerShell
+
+The crash window opens in its own process as before, but that process is now `rundll32.exe` with this
+`d3d9.dll` (entry `SimoderCrashReportW`), like the TypeScript compiler worker. It shows the existing
+native window with the copy, crash folder, logs and close buttons. Before, Simoder wrote
+`crash-viewer.ps1` and started a hidden PowerShell with `-ExecutionPolicy Bypass`; on a PC that
+blocks PowerShell no window appeared. When the crash folder can't be written, "Open Crash Folder"
+opens the fallback folder that holds the report. The buttons can be reached with Tab, and the two
+folder buttons no longer hold the window's lock while a folder opens.
+
 ### City-state water table derives from `eco.png` groundwater (Poznań R9)
 
 **Context.** PO playtest screenshots on the deployed 0.4.1 build showed the Komorniki plot

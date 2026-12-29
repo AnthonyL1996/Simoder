@@ -4,11 +4,14 @@
 //! with buttons to copy the shareable anonymous report, open the crash/log folders, or close.
 
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use simoder_crash::validate_shareable_redaction;
 
 use crate::win32_cstr::to_wide_null;
@@ -19,8 +22,8 @@ use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, HBRUSH, Updat
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgItem, GetMessageW,
-    GetSystemMetrics, LoadCursorW, MSG, MessageBoxW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, WNDCLASSEXW,
+    GetSystemMetrics, IsDialogMessageW, LoadCursorW, MSG, MessageBoxW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, WNDCLASSEXW,
 };
 
 type HWnd = HWND;
@@ -28,6 +31,7 @@ type HMenu = windows_sys::Win32::UI::WindowsAndMessaging::HMENU;
 type HBrush = HBRUSH;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
@@ -36,6 +40,7 @@ const WS_HSCROLL: u32 = 0x0010_0000;
 const WS_BORDER: u32 = 0x0080_0000;
 const ES_MULTILINE: u32 = 0x0004;
 const ES_AUTOVSCROLL: u32 = 0x0040;
+const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_READONLY: u32 = 0x0800;
 const BS_PUSHBUTTON: u32 = 0x0000;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
@@ -168,6 +173,7 @@ unsafe extern "system" fn crash_window_proc(
                         | WS_HSCROLL
                         | ES_MULTILINE
                         | ES_AUTOVSCROLL
+                        | ES_AUTOHSCROLL
                         | ES_READONLY,
                     14,
                     58,
@@ -234,20 +240,22 @@ unsafe extern "system" fn crash_window_proc(
                     }
                 }
                 ID_OPEN_CRASH => {
-                    if let Some(dir) = window_state_slot()
+                    // Release the lock first: opening a folder can run other window messages.
+                    let dir = window_state_slot()
                         .lock()
                         .as_ref()
-                        .map(|s| s.crash_dir.clone())
-                    {
+                        .map(|s| s.crash_dir.clone());
+                    if let Some(dir) = dir {
                         open_url_in_browser(&dir.display().to_string());
                     }
                 }
                 ID_OPEN_LOGS => {
-                    if let Some(dir) = window_state_slot()
+                    // Release the lock first: opening a folder can run other window messages.
+                    let dir = window_state_slot()
                         .lock()
                         .as_ref()
-                        .map(|s| s.log_dir.clone())
-                    {
+                        .map(|s| s.log_dir.clone());
+                    if let Some(dir) = dir {
                         open_url_in_browser(&dir.display().to_string());
                     }
                 }
@@ -284,120 +292,116 @@ unsafe extern "system" fn crash_window_proc(
     }
 }
 
-/// Launch an isolated out-of-process WinForms crash viewer so the dialog remains responsive even
-/// after OOM or UI-thread corruption inside the faulted x86 game process.
-fn launch_external_crash_viewer(
-    title: &str,
-    header_text: &str,
-    shareable_text: &str,
-    crash_dir: &Path,
-    log_dir: &Path,
-) -> bool {
+/// Everything the crash window shows, handed to the viewer process as a JSON file.
+#[derive(Serialize, Deserialize)]
+struct CrashViewRequest {
+    title: String,
+    header_text: String,
+    shareable_text: String,
+    crash_dir: PathBuf,
+    log_dir: PathBuf,
+}
+
+/// Show the crash window in a process of its own, so the dialog remains responsive even after OOM
+/// or UI-thread corruption inside the faulted x86 game process.
+///
+/// The process is `rundll32.exe` with this same DLL, like the TypeScript compiler worker.
+fn launch_external_crash_viewer(request: &CrashViewRequest) -> bool {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    if validate_shareable_redaction(shareable_text).is_err() {
+    if validate_shareable_redaction(&request.shareable_text).is_err() {
         return false;
     }
-    if std::fs::create_dir_all(crash_dir).is_err() {
+    let (Some(dll), Ok(system), Ok(json)) = (
+        crate::win32_loader::proxy_module_path(),
+        crate::typescript_worker::system_directory(),
+        serde_json::to_vec(request),
+    ) else {
         return false;
-    }
-    let report_txt = crash_dir.join("crash-report-latest.txt");
-    let script_ps1 = crash_dir.join("crash-viewer.ps1");
-    if std::fs::write(&report_txt, shareable_text).is_err() {
+    };
+    let fallback_dir = std::env::temp_dir().join("simoder-crashes");
+    let Some(request_path) = [&request.crash_dir, &fallback_dir]
+        .into_iter()
+        .find_map(|dir| {
+            let path = dir.join("viewer-request.json");
+            std::fs::create_dir_all(dir).ok()?;
+            std::fs::write(&path, &json).ok()?;
+            // Plain text next to it, for readers without the window.
+            let _ = std::fs::write(dir.join("crash-report-latest.txt"), &request.shareable_text);
+            Some(path)
+        })
+    else {
         return false;
-    }
+    };
 
-    let ps_escape = |s: &str| s.replace('\'', "''");
-    let script_body = format!(
-        r#"Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
-$reportText = [System.IO.File]::ReadAllText('{report_path}', [System.Text.Encoding]::UTF8)
-$form = New-Object System.Windows.Forms.Form
-$form.Text = '{title}'
-$form.Size = New-Object System.Drawing.Size(780, 560)
-$form.StartPosition = 'CenterScreen'
-$form.TopMost = $true
-
-$header = New-Object System.Windows.Forms.Label
-$header.Text = '{header}'
-$header.Location = New-Object System.Drawing.Point(16, 12)
-$header.Size = New-Object System.Drawing.Size(732, 36)
-$form.Controls.Add($header)
-
-$box = New-Object System.Windows.Forms.TextBox
-$box.Multiline = $true
-$box.ReadOnly = $true
-$box.ScrollBars = 'Both'
-$box.WordWrap = $false
-$box.Font = New-Object System.Drawing.Font('Consolas', 9.5)
-$box.Text = $reportText
-$box.Location = New-Object System.Drawing.Point(16, 54)
-$box.Size = New-Object System.Drawing.Size(732, 412)
-$box.Anchor = 'Top,Bottom,Left,Right'
-$form.Controls.Add($box)
-
-$btnCopy = New-Object System.Windows.Forms.Button
-$btnCopy.Text = 'Copy Report'
-$btnCopy.Location = New-Object System.Drawing.Point(16, 478)
-$btnCopy.Size = New-Object System.Drawing.Size(130, 32)
-$btnCopy.Anchor = 'Bottom,Left'
-$btnCopy.Add_Click({{
-    [System.Windows.Forms.Clipboard]::SetText($reportText)
-    $btnCopy.Text = 'Copied!'
-}})
-$form.Controls.Add($btnCopy)
-
-$btnCrashDir = New-Object System.Windows.Forms.Button
-$btnCrashDir.Text = 'Open Crash Folder'
-$btnCrashDir.Location = New-Object System.Drawing.Point(156, 478)
-$btnCrashDir.Size = New-Object System.Drawing.Size(145, 32)
-$btnCrashDir.Anchor = 'Bottom,Left'
-$btnCrashDir.Add_Click({{ Start-Process explorer.exe '{crash_dir}' }})
-$form.Controls.Add($btnCrashDir)
-
-$btnLogs = New-Object System.Windows.Forms.Button
-$btnLogs.Text = 'Open Logs'
-$btnLogs.Location = New-Object System.Drawing.Point(311, 478)
-$btnLogs.Size = New-Object System.Drawing.Size(120, 32)
-$btnLogs.Anchor = 'Bottom,Left'
-$btnLogs.Add_Click({{ Start-Process explorer.exe '{log_dir}' }})
-$form.Controls.Add($btnLogs)
-
-$btnClose = New-Object System.Windows.Forms.Button
-$btnClose.Text = 'Close'
-$btnClose.Location = New-Object System.Drawing.Point(638, 478)
-$btnClose.Size = New-Object System.Drawing.Size(110, 32)
-$btnClose.Anchor = 'Bottom,Right'
-$btnClose.Add_Click({{ $form.Close() }})
-$form.Controls.Add($btnClose)
-
-[void]$form.ShowDialog()
-"#,
-        report_path = ps_escape(&report_txt.to_string_lossy()),
-        title = ps_escape(title),
-        header = ps_escape(header_text),
-        crash_dir = ps_escape(&crash_dir.to_string_lossy()),
-        log_dir = ps_escape(&log_dir.to_string_lossy()),
-    );
-    if std::fs::write(&script_ps1, script_body).is_err() {
-        return false;
-    }
-
-    std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(&script_ps1)
-        .creation_flags(CREATE_NO_WINDOW)
+    // rundll32 needs its own quoting: "<dll>",<entry> <argument>. The name goes without its W:
+    // rundll32 adds that itself, and passes the argument as ANSI text to a name it finds as written.
+    let mut arguments = std::ffi::OsString::from("\"");
+    arguments.push(&dll);
+    arguments.push("\",SimoderCrashReport ");
+    arguments.push(&request_path);
+    std::process::Command::new(system.join("rundll32.exe"))
+        .raw_arg(arguments)
+        .current_dir(&system)
+        // The developer console may be gone by now, and its standard handles with it.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// Show the crash window for a request file. Entry point of the viewer process.
+/// _window: Unused rundll32 callback window.
+/// _instance: Unused DLL instance.
+/// command: Path of the request file.
+/// _show: Unused display mode.
+///
+/// # Safety
+///
+/// `command` must be null or point to a NUL-terminated UTF-16 string, as rundll32 passes it.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SimoderCrashReportW(
+    _window: isize,
+    _instance: isize,
+    command: *const u16,
+    _show: i32,
+) {
+    if command.is_null() {
+        return;
+    }
+    // SAFETY: rundll32 passes the NUL-terminated rest of its command line.
+    let command = unsafe {
+        let length = (0..).take_while(|&i| *command.add(i) != 0).count();
+        std::ffi::OsString::from_wide(std::slice::from_raw_parts(command, length))
+    };
+    let _ = std::panic::catch_unwind(|| {
+        let command = command.to_string_lossy();
+        let path = Path::new(command.trim());
+        let request = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CrashViewRequest>(&bytes).ok());
+        if let Some(request) = request {
+            // It holds full folder paths, and people share this folder.
+            let _ = std::fs::remove_file(path);
+            run_crash_window(request);
+        } else {
+            let folder = path.parent().unwrap_or(path).display();
+            let text = crash_ui_wide(format!(
+                "SimCity stopped because of an error, but its report can't be shown. Look for it in:\n{folder}"
+            ));
+            let title = crash_ui_wide("Simoder Crash Report");
+            // SAFETY: Both strings are NUL-terminated and outlive the call.
+            unsafe {
+                MessageBoxW(
+                    null_mut(),
+                    text.as_ptr(),
+                    title.as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+    });
 }
 
 /// Display a native Win32 crash report window with copy-to-clipboard (re-validated for redaction)
@@ -418,21 +422,42 @@ pub(crate) fn show_crash_report_window(
         None => "SimCity encountered a fatal native exception. Review or copy the anonymous report below.".to_string(),
     };
 
-    if launch_external_crash_viewer(title, &header_text, shareable_text, crash_dir, log_dir) {
-        return true;
-    }
-
-    *window_state_slot().lock() = Some(ActiveCrashWindowState {
+    // The report can be in the fallback folder, so open the one that it is in.
+    let crash_dir = saved_path.and_then(Path::parent).unwrap_or(crash_dir);
+    let request = CrashViewRequest {
+        title: title.to_string(),
+        header_text,
         shareable_text: shareable_text.to_string(),
         crash_dir: crash_dir.to_path_buf(),
         log_dir: log_dir.to_path_buf(),
+    };
+    if launch_external_crash_viewer(&request) {
+        return true;
+    }
+    run_crash_window(request);
+    false
+}
+
+/// Show the crash window in this process and return when it is closed.
+fn run_crash_window(request: CrashViewRequest) {
+    let CrashViewRequest {
+        title,
+        header_text,
+        shareable_text,
+        crash_dir,
+        log_dir,
+    } = request;
+    *window_state_slot().lock() = Some(ActiveCrashWindowState {
+        shareable_text: shareable_text.clone(),
+        crash_dir,
+        log_dir,
         header_text: header_text.clone(),
         mono_font: 0,
         ui_font: 0,
     });
 
     let class_name = crash_ui_wide("SimoderCrashReportWindow");
-    let title_w = crash_ui_wide(title);
+    let title_w = crash_ui_wide(&title);
     // SAFETY: Registers window class, creates centered crash report window, and runs its message loop.
     unsafe {
         let h_inst = GetModuleHandleW(null());
@@ -460,7 +485,7 @@ pub(crate) fn show_crash_report_window(
         let y = (scr_h - win_h) / 2;
 
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_TOPMOST,
             class_name.as_ptr(),
             title_w.as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -486,7 +511,7 @@ pub(crate) fn show_crash_report_window(
                 MB_OK | MB_ICONERROR,
             );
             *window_state_slot().lock() = None;
-            return false;
+            return;
         }
 
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -494,9 +519,11 @@ pub(crate) fn show_crash_report_window(
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            let _ = TranslateMessage(&msg);
-            let _ = DispatchMessageW(&msg);
+            // Tab, arrows and Enter move between and press the buttons.
+            if IsDialogMessageW(hwnd, &msg) == 0 {
+                let _ = TranslateMessage(&msg);
+                let _ = DispatchMessageW(&msg);
+            }
         }
     }
-    false
 }
