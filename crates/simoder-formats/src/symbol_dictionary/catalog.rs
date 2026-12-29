@@ -110,6 +110,70 @@ pub const REGION_BRUSH_CLEARED_ARRAY_PROPERTY_IDS: [u32; 4] = [
     REGION_BRUSH_EFFECT_INTENSITY_PROPERTY_ID,
 ];
 
+/// CityBox EGB unit property ID (`0xEAD38A03`, `0x29BFE583` bin = city UID).
+pub const REGION_UNIT_CITY_BOX_ID: u32 = 0xEAD3_8A03;
+/// Region plot-anchor EGB unit property ID (`0x8C9C3F0F`).
+pub const REGION_UNIT_PLOT_ANCHOR_ID: u32 = 0x8C9C_3F0F;
+/// Shared-plot route/region-centre controller EGB unit property ID (`0x7C69400A`).
+pub const REGION_UNIT_ROUTE_CONTROLLER_ID: u32 = 0x7C69_400A;
+/// Highway-junction EGB unit property ID (`0xCDC29DB0`).
+pub const REGION_UNIT_HIGHWAY_JUNCTION_ID: u32 = 0xCDC2_9DB0;
+/// Road-portal EGB unit property ID (`0xA70FD2CA`).
+pub const REGION_UNIT_ROAD_PORTAL_ID: u32 = 0xA70F_D2CA;
+/// Rail-portal EGB unit property ID (`0xA30B4F58`).
+pub const REGION_UNIT_RAIL_PORTAL_ID: u32 = 0xA30B_4F58;
+/// Boat-portal EGB unit property ID (`0xB9426ECA`).
+pub const REGION_UNIT_BOAT_PORTAL_ID: u32 = 0xB942_6ECA;
+/// Air-portal EGB unit property ID (`0xC069767C`).
+pub const REGION_UNIT_AIR_PORTAL_ID: u32 = 0xC069_767C;
+/// All four regional transport portal unit IDs (road, rail, boat, air).
+pub const REGION_UNIT_PORTAL_IDS: [u32; 4] = [
+    REGION_UNIT_ROAD_PORTAL_ID,
+    REGION_UNIT_RAIL_PORTAL_ID,
+    REGION_UNIT_BOAT_PORTAL_ID,
+    REGION_UNIT_AIR_PORTAL_ID,
+];
+/// Great-Works site EGB unit property ID (`0x0EAA3965`).
+pub const REGION_UNIT_GREAT_WORK_SITE_ID: u32 = 0x0EAA_3965;
+/// Great-Works auxiliary EGB unit property ID (`0xDA9FC2BA`).
+pub const REGION_UNIT_GREAT_WORK_AUX_ID: u32 = 0xDA9F_C2BA;
+/// City-side Great-Works proxy EGB unit property ID (`0x32324E80`).
+pub const REGION_UNIT_GREAT_WORK_PROXY_ID: u32 = 0x3232_4E80;
+/// City-side Great-Works link EGB unit property ID (`0x8C214A11`).
+pub const REGION_UNIT_GREAT_WORK_LINK_ID: u32 = 0x8C21_4A11;
+/// First city-side trade-link unit ID (`0x4109A3C8`).
+pub const REGION_UNIT_TRADE_LINK_BASE: u32 = 0x4109_A3C8;
+/// Unused slot in the trade-link ID range (`0x4109A3CC`).
+pub const REGION_UNIT_TRADE_LINK_UNUSED: u32 = 0x4109_A3CC;
+/// Primary trading city connection hub unit ID (`0x4109A3CD`).
+pub const REGION_UNIT_TRADING_HUB_ID: u32 = 0x4109_A3CD;
+/// All seven active city-side trade-link unit IDs (`0x4109A3C8..=CF`, excluding `CC`).
+pub const REGION_UNIT_TRADE_LINK_IDS: [u32; 7] = [
+    0x4109_A3C8,
+    0x4109_A3C9,
+    0x4109_A3CA,
+    0x4109_A3CB,
+    REGION_UNIT_TRADING_HUB_ID,
+    0x4109_A3CE,
+    0x4109_A3CF,
+];
+/// First region Tier R2 pair-marker unit ID (`0x98222E38`).
+pub const REGION_UNIT_PAIR_MARKER_BASE: u32 = 0x9822_2E38;
+/// Unused slot in the region pair-marker ID range (`0x98222E3D`).
+pub const REGION_UNIT_PAIR_MARKER_UNUSED: u32 = 0x9822_2E3D;
+/// In-cluster region pair-marker unit ID (`0x98222E3C`).
+pub const REGION_UNIT_PAIR_MARKER_IN_CLUSTER_ID: u32 = 0x9822_2E3C;
+/// All seven active region pair-marker unit IDs (`0x98222E38..=3F`, excluding `3D`).
+pub const REGION_UNIT_PAIR_MARKER_IDS: [u32; 7] = [
+    0x9822_2E38,
+    0x9822_2E39,
+    0x9822_2E3A,
+    0x9822_2E3B,
+    REGION_UNIT_PAIR_MARKER_IN_CLUSTER_ID,
+    0x9822_2E3E,
+    0x9822_2E3F,
+];
+
 /// Preserved Schema 4 resource roles, identical to resource dictionary v1.
 pub const SCHEMA4_ROLES: [Schema4RoleEntry; 11] = [
     schema4_role(

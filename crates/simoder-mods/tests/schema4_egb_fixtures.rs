@@ -437,6 +437,7 @@ fn fixture_a_city_units_minimal_and_full() {
             MARKER_LOCAL_A[city_index],
             PARTNERS[city_index],
             None,
+            &[0, 0, 1, 1, 2, 2],
             JUNCTION_OUTSET_A[city_index],
             expected_next_min[city_index],
         );
@@ -470,6 +471,7 @@ fn fixture_a_city_units_minimal_and_full() {
             MARKER_LOCAL_A[city_index],
             PARTNERS[city_index],
             Some(&LINK_IDS[city_index]),
+            &[0, 0, 1, 1, 2, 2],
             JUNCTION_OUTSET_A[city_index],
             expected_next_full[city_index],
         );

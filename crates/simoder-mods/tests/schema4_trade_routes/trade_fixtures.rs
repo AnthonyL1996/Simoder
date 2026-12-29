@@ -2,6 +2,68 @@
 
 use super::*;
 use common::symbols::property_id;
+use flate2::read::GzDecoder;
+use simoder_mods::schema4::{
+    RegionCityPlacement, SHARED_PLOT_ANCHOR_ID, SparseUnitTable, UnitGraphInput, UnitOptions,
+    decode_state_prefix, is_pair_marker_id, region_unit_table, route_unit_uids_from_unit_table,
+};
+use std::io::Read as _;
+
+/// Decompress `region.state` from a synthesis plan and return its parsed unit table and encoded
+/// unit-table tail slice.
+fn plan_region_unit_table(plan: &simoder_mods::schema4::SynthesisPlan) -> (SparseUnitTable, Vec<u8>) {
+    let entry = plan
+        .entries
+        .iter()
+        .find(|entry| entry.role() == "region.state")
+        .expect("region.state entry");
+    let mut raw = Vec::new();
+    GzDecoder::new(entry.data.as_slice())
+        .read_to_end(&mut raw)
+        .expect("decompress region.state");
+    let (_, _, offset) = decode_state_prefix(&raw).expect("decode region.state prefix");
+    let (sparse, consumed) =
+        SparseUnitTable::parse_prefix(&raw[offset..]).expect("parse region unit table");
+    (sparse, raw[offset..offset + consumed].to_vec())
+}
+
+/// Build `marker_uid -> (target_city_uid, partner_city_uid)` from a region unit table for strict
+/// direction verification in trade-route tests.
+fn marker_endpoints(sparse: &SparseUnitTable) -> BTreeMap<u32, (u32, u32)> {
+    let by_slot: BTreeMap<u32, &simoder_mods::schema4::UnitRecord> = sparse
+        .slots
+        .iter()
+        .copied()
+        .zip(sparse.table.units.iter())
+        .collect();
+    let anchor_of = |record: &simoder_mods::schema4::UnitRecord| -> u32 {
+        record
+            .connections
+            .iter()
+            .find_map(|slot| {
+                let unit = by_slot.get(slot)?;
+                (unit.id == SHARED_PLOT_ANCHOR_ID).then_some(unit.uid)
+            })
+            .expect("marker connected to plot anchor")
+    };
+    let mut out = BTreeMap::new();
+    for record in &sparse.table.units {
+        if !is_pair_marker_id(record.id) {
+            continue;
+        }
+        let target = anchor_of(record);
+        let partner = record
+            .connections
+            .iter()
+            .find_map(|slot| {
+                let twin = by_slot.get(slot)?;
+                (twin.id == record.id && twin.uid != record.uid).then(|| anchor_of(twin))
+            })
+            .expect("marker connected to twin");
+        assert!(out.insert(record.uid, (target, partner)).is_none());
+    }
+    out
+}
 
 #[test]
 fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
@@ -89,9 +151,35 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
             [gw2, gw2, TRADE_GREAT_WORK_ID, uid("c2")],
         ]
     );
-    // A rows: one per city, row uids allocated sequentially from `start`.
+    let (_, unit_table_bytes) = plan_region_unit_table(&plan);
+    let route_uids = route_unit_uids_from_unit_table(&unit_table_bytes);
+    let pair_marker_uids = &route_uids.pair_markers;
+    let mut reserved: BTreeSet<u32> = pair_marker_uids.values().copied().collect();
+    reserved.extend(route_uids.route_controllers.values().copied());
+    reserved.extend(route_uids.region_group_aux.values().copied());
+    assert_eq!(pair_marker_uids.len(), 6, "3 connected cluster pairs x 2 markers");
+    let mut next_alloc = start;
+    let mut alloc = || {
+        while reserved.contains(&next_alloc) {
+            next_alloc += 1;
+        }
+        let uid = next_alloc;
+        next_alloc += 1;
+        uid
+    };
+    // A rows: one per city, using route controllers when present or sequential allocator UIDs.
+    let expected_a: Vec<u32> = names
+        .iter()
+        .map(|name| {
+            route_uids
+                .route_controllers
+                .get(&uid(name))
+                .copied()
+                .unwrap_or_else(&mut alloc)
+        })
+        .collect();
     for (index, name) in names.iter().enumerate() {
-        let row = start + index as u32;
+        let row = expected_a[index];
         assert_eq!(
             table.first[10 + index],
             [row, row, TRADE_REGION_LINK_ID, uid(name)],
@@ -99,9 +187,10 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
         );
     }
     // B rows: rounds ascending; within a round pairs in city-index order; 2 rows per pair.
+    // Connected pairs bind real region pair-marker UIDs; disconnected pairs fall back to the
+    // sequential allocator (skipping reserved pair-marker UIDs).
     let mut expected_b: Vec<[u32; 4]> = Vec::new();
     let mut expected_b_pairs: Vec<(u32, usize, usize, u32, u32)> = Vec::new();
-    let mut row = start + 6;
     for round in 1..=8_u32 {
         let trade_id = trade_pair_id(round).unwrap();
         for first in 0..6_usize {
@@ -109,10 +198,19 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
                 if trade_pair_round(first, second) != round {
                     continue;
                 }
-                expected_b.push([row, row, trade_id, uid(names[first])]);
-                expected_b_pairs.push((trade_id, first, second, row, row + 1));
-                expected_b.push([row + 1, row + 1, trade_id, uid(names[second])]);
-                row += 2;
+                let first_uid = uid(names[first]);
+                let second_uid = uid(names[second]);
+                let row_first = pair_marker_uids
+                    .get(&(first_uid, second_uid))
+                    .copied()
+                    .unwrap_or_else(&mut alloc);
+                let row_second = pair_marker_uids
+                    .get(&(second_uid, first_uid))
+                    .copied()
+                    .unwrap_or_else(&mut alloc);
+                expected_b.push([row_first, row_first, trade_id, first_uid]);
+                expected_b_pairs.push((trade_id, first, second, row_first, row_second));
+                expected_b.push([row_second, row_second, trade_id, second_uid]);
             }
         }
     }
@@ -145,9 +243,18 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
         .collect();
     let _ = pair_trade;
     // E rows: over the cities connected to at least one GW (b1,b2,c1,c2).
-    let e_start = start + 6 + 30;
+    let expected_e: Vec<u32> = ["b1", "b2", "c1", "c2"]
+        .iter()
+        .map(|name| {
+            route_uids
+                .region_group_aux
+                .get(&uid(name))
+                .copied()
+                .unwrap_or_else(&mut alloc)
+        })
+        .collect();
     for (offset, name) in ["b1", "b2", "c1", "c2"].iter().enumerate() {
-        let row = e_start + offset as u32;
+        let row = expected_e[offset];
         assert_eq!(
             table.first[46 + offset],
             [row, row, TRADE_REGION_GROUP_ID, uid(name)],
@@ -204,17 +311,33 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
         second_for(uid("a1"), 2),
         [uid("a1"), 2, uid("a1"), TRADE_SELF_ID, uid("a1")]
     );
-    // a1 A-row points at its own A row uid (start+0); b1 at start+2.
-    assert_eq!(second_for(uid("a1"), TRADE_REGION_LINK_ID)[2], start);
-    assert_eq!(second_for(uid("b1"), TRADE_REGION_LINK_ID)[2], start + 2);
-    // a1-B1 points at a2's B1 row (start+7); b1-B1 points at b2's B1 row (start+9).
-    assert_eq!(second_for(uid("a1"), TRADE_PAIR_IDS[0])[2], start + 7);
-    assert_eq!(second_for(uid("a2"), TRADE_PAIR_IDS[0])[2], start + 6);
-    assert_eq!(second_for(uid("b1"), TRADE_PAIR_IDS[0])[2], start + 9);
-    assert_eq!(second_for(uid("c2"), TRADE_PAIR_IDS[0])[2], start + 10);
-    // Cross-cluster B2: a1 <-> b1 (a1's B2 row is start+12, b1's is start+13).
-    assert_eq!(second_for(uid("a1"), TRADE_PAIR_IDS[1])[2], start + 13);
-    assert_eq!(second_for(uid("b1"), TRADE_PAIR_IDS[1])[2], start + 12);
+    // a1 A-row points at its own A row uid; b1 at its own A row uid.
+    assert_eq!(second_for(uid("a1"), TRADE_REGION_LINK_ID)[2], expected_a[0]);
+    assert_eq!(second_for(uid("b1"), TRADE_REGION_LINK_ID)[2], expected_a[2]);
+    // a1-B1 points at a2's real pair marker; b1-B1 at b2's; c2-B1 at c1's.
+    assert_eq!(
+        second_for(uid("a1"), TRADE_PAIR_IDS[0])[2],
+        pair_marker_uids[&(uid("a2"), uid("a1"))]
+    );
+    assert_eq!(
+        second_for(uid("a2"), TRADE_PAIR_IDS[0])[2],
+        pair_marker_uids[&(uid("a1"), uid("a2"))]
+    );
+    assert_eq!(
+        second_for(uid("b1"), TRADE_PAIR_IDS[0])[2],
+        pair_marker_uids[&(uid("b2"), uid("b1"))]
+    );
+    assert_eq!(
+        second_for(uid("c2"), TRADE_PAIR_IDS[0])[2],
+        pair_marker_uids[&(uid("c1"), uid("c2"))]
+    );
+    // Cross-cluster B2: a1 <-> b1 (no region pair marker, so allocator UIDs).
+    let b2_pair = expected_b_pairs
+        .iter()
+        .find(|(trade, first, second, ..)| *trade == TRADE_PAIR_IDS[1] && *first == 0 && *second == 2)
+        .expect("a1 <-> b1 B2 pair");
+    assert_eq!(second_for(uid("a1"), TRADE_PAIR_IDS[1])[2], b2_pair.4);
+    assert_eq!(second_for(uid("b1"), TRADE_PAIR_IDS[1])[2], b2_pair.3);
     // D rows reference the GW slot uid; E rows reference the city's E row uid.
     assert_eq!(
         second_for(uid("b1"), TRADE_GREAT_WORK_ID),
@@ -231,14 +354,18 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
         [
             uid("b1"),
             TRADE_REGION_GROUP_ID,
-            e_start,
+            expected_e[0],
             TRADE_REGION_GROUP_ID,
             uid("b1")
         ]
     );
-    assert_eq!(second_for(uid("c2"), TRADE_REGION_GROUP_ID)[2], e_start + 3);
+    assert_eq!(second_for(uid("c2"), TRADE_REGION_GROUP_ID)[2], expected_e[3]);
 
-    // Row uids: allocated A/B/E rows are the consecutive range [start, start+40).
+    // Row uids: allocated A / disconnected B / E rows plus the 6 real pair-marker UIDs.
+    let mut expected_non_site: Vec<u32> = (start..next_alloc).collect();
+    expected_non_site.extend(reserved.iter().copied());
+    expected_non_site.sort_unstable();
+    expected_non_site.dedup();
     let mut allocated: Vec<u32> = table
         .first
         .iter()
@@ -248,7 +375,7 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
         })
         .collect();
     allocated.sort_unstable();
-    assert_eq!(allocated, (start..start + 40).collect::<Vec<_>>());
+    assert_eq!(allocated, expected_non_site);
 
     // The table validates against the resolved sites and connectivity.
     let city_set: BTreeSet<u32> = uids.values().copied().collect();
@@ -261,7 +388,10 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
 #[test]
 fn fixture_a2_connected_pairs_match_explicit_authoring_and_differ_from_a1_only_in_b_rows() {
     let auto_dir = fixture_a_mod("[trade]\nmode = \"auto\"\npairScope = \"connected\"\n");
-    let (_, auto_bytes, auto_table, _) = routed_plan(&auto_dir);
+    let (_, auto_bytes, auto_table, auto_plan) = routed_plan(&auto_dir);
+    let (_, auto_unit_table_bytes) = plan_region_unit_table(&auto_plan);
+    let auto_route_uids = route_unit_uids_from_unit_table(&auto_unit_table_bytes);
+    let auto_marker_uids = &auto_route_uids.pair_markers;
     assert_eq!(auto_table.first.len(), 26);
     assert_eq!(auto_table.second.len(), 32);
     assert_eq!(auto_bytes.len(), 12 + 26 * 16 + 32 * 20);
@@ -324,24 +454,21 @@ cities = [\"b1\", \"b2\", \"c1\", \"c2\"]
     ];
     let uids = city_uids(&counter.map(|(name, _)| name));
     let expected_pairs = [(0, 1), (2, 3), (4, 5)];
-    let start = REGION_VIEW_BOX_UID_BASE + 6 + 2;
     for (pair_index, (first, second)) in expected_pairs.iter().enumerate() {
-        let row = start + 6 + (pair_index as u32) * 2;
+        let first_uid = uids[counter[*first].0];
+        let second_uid = uids[counter[*second].0];
+        let first_marker = auto_marker_uids[&(first_uid, second_uid)];
+        let second_marker = auto_marker_uids[&(second_uid, first_uid)];
         assert_eq!(
             auto_table.first[16 + pair_index * 2],
-            [row, row, TRADE_PAIR_IDS[0], uids[counter[*first].0]]
+            [first_marker, first_marker, TRADE_PAIR_IDS[0], first_uid]
         );
         assert_eq!(
             auto_table.first[17 + pair_index * 2],
-            [
-                row + 1,
-                row + 1,
-                TRADE_PAIR_IDS[0],
-                uids[counter[*second].0]
-            ]
+            [second_marker, second_marker, TRADE_PAIR_IDS[0], second_uid]
         );
     }
-    // E rows start after the reduced B block (row uids start+12..start+16).
+    // E rows use real 0xDA9FC2BA Great-Work aux UIDs for b1,b2,c1,c2.
     assert_eq!(
         auto_table.first[22..26]
             .iter()
@@ -359,7 +486,12 @@ cities = [\"b1\", \"b2\", \"c1\", \"c2\"]
             .iter()
             .map(|row| row[1])
             .collect::<Vec<_>>(),
-        vec![start + 12, start + 13, start + 14, start + 15]
+        vec![
+            auto_route_uids.region_group_aux[&uids["b1"]],
+            auto_route_uids.region_group_aux[&uids["b2"]],
+            auto_route_uids.region_group_aux[&uids["c1"]],
+            auto_route_uids.region_group_aux[&uids["c2"]],
+        ]
     );
 
     // Validate against connectivity.
@@ -378,6 +510,7 @@ cities = [\"b1\", \"b2\", \"c1\", \"c2\"]
         great_works,
         &great_work_uids,
         Some(connectivity),
+        &auto_route_uids,
     )
     .expect("rebuild table");
     assert_eq!(rebuilt, auto_table);
@@ -485,4 +618,153 @@ fn fixture_b_routes_give_every_city_all_three_great_works_and_b2_drops_t2() {
             .filter(|row| row[2] == TRADE_REGION_GROUP_ID)
             .all(|row| row[3] != t2)
     );
+}
+
+#[test]
+fn pair_routes_bind_real_region_pair_marker_uids_including_shuffled_rebased_8_city_region() {
+    // 1. Fixture B (6 connected cities): every B first-row lookupUID/outUID resolves to a real
+    //    `0x98222E38..3F` marker connected to `targetSite`'s anchor, and every B second-row outUID
+    //    resolves to the twin marker connected to the partner city's anchor.
+    let dir = fixture_b_mod(None, "[trade]\nmode = \"auto\"\n");
+    let (_, _, table, plan) = routed_plan(&dir);
+    let (sparse, _) = plan_region_unit_table(&plan);
+    let endpoints = marker_endpoints(&sparse);
+    let is_pair_trade = |id: u32| TRADE_PAIR_IDS.contains(&id);
+
+    let b_first: Vec<[u32; 4]> = table
+        .first
+        .iter()
+        .copied()
+        .filter(|row| is_pair_trade(row[2]))
+        .collect();
+    assert_eq!(b_first.len(), 30, "6 cities => 15 pairs x 2 first rows");
+    for [lookup, out_uid, trade_id, target_site] in &b_first {
+        assert_eq!(lookup, out_uid);
+        let (marker_target, marker_partner) = *endpoints
+            .get(out_uid)
+            .unwrap_or_else(|| panic!("B first row 0x{out_uid:08X} missing pair marker"));
+        assert_eq!(marker_target, *target_site, "trade 0x{trade_id:08X}");
+        assert_ne!(marker_partner, *target_site);
+    }
+
+    let b_second: Vec<[u32; 5]> = table
+        .second
+        .iter()
+        .copied()
+        .filter(|row| is_pair_trade(row[1]))
+        .collect();
+    assert_eq!(b_second.len(), 30, "6 cities => 15 pairs x 2 second rows");
+    for [source, in_trade, out_uid, out_trade, source_again] in &b_second {
+        assert_eq!(source, source_again);
+        assert_eq!(in_trade, out_trade);
+        let (marker_target, marker_partner) = *endpoints
+            .get(out_uid)
+            .unwrap_or_else(|| panic!("B second row 0x{out_uid:08X} missing pair marker"));
+        assert_eq!(
+            marker_partner, *source,
+            "second row from {source} must point at partner's marker"
+        );
+        assert_ne!(marker_target, *source);
+    }
+
+    // 2. 8 connected cities with non-monotonic Poznań-like UIDs and rebased internal unit UIDs.
+    let names = [
+        "czerwonak",
+        "komorniki",
+        "lubon",
+        "murowana",
+        "poznan",
+        "suchy-las",
+        "swarzedz",
+        "tarnowo",
+    ];
+    let site_uids = [16389, 16384, 16385, 16390, 16386, 16387, 16388, 16391];
+    let cities_for_routes: Vec<(String, u32)> = names
+        .iter()
+        .zip(site_uids)
+        .map(|(name, uid)| ((*name).to_string(), uid))
+        .collect();
+    let placements: Vec<RegionCityPlacement> = site_uids
+        .iter()
+        .enumerate()
+        .map(|(index, &uid)| RegionCityPlacement {
+            uid,
+            x_meters: (index as f32) * 4096.0,
+            y_meters: 0.0,
+            anchor_z: -846.0,
+            box_half_meters: [2048.0, 2048.0],
+            deposit_ratings: None,
+        })
+        .collect();
+    let components = vec![0usize; 8];
+    let mut region_units = region_unit_table(&simoder_mods::schema4::RegionUnitInputs {
+        cities: &placements,
+        great_works: &[],
+        graph: UnitGraphInput {
+            city_components: &components,
+            great_work_components: &[],
+        },
+        road_elevation: -846.0,
+        options: UnitOptions::full(),
+    })
+    .expect("8-city region unit table");
+    let site_set: BTreeSet<u32> = site_uids.into_iter().collect();
+    region_units
+        .rebase_internal_uids(0x6000_2600, &site_set)
+        .expect("rebase internal uids");
+    let encoded_units = region_units.encode();
+    let (sparse8, _) = SparseUnitTable::parse_prefix(&encoded_units).expect("parse 8-city units");
+    let endpoints8 = marker_endpoints(&sparse8);
+    let route_uids8 = route_unit_uids_from_unit_table(&encoded_units);
+    assert_eq!(route_uids8.pair_markers.len(), 56, "28 pairs x 2 directions");
+
+    let spec = simoder_mods::schema4::RegionTradeRoutes {
+        mode: TradeMode::Auto,
+        pair_scope: PairScope::All,
+        region_group: simoder_mods::schema4::RegionGroupScope::None,
+        self_sites: Vec::new(),
+        region_sites: Vec::new(),
+        pair_groups: Vec::new(),
+        great_work_links: Vec::new(),
+        region_groups: Vec::new(),
+    };
+    let table8 = build_trade_table(&spec, &cities_for_routes, &[], &[], None, &route_uids8)
+        .expect("8-city trade table");
+    let b_first8: Vec<[u32; 4]> = table8
+        .first
+        .iter()
+        .copied()
+        .filter(|row| is_pair_trade(row[2]))
+        .collect();
+    let b_second8: Vec<[u32; 5]> = table8
+        .second
+        .iter()
+        .copied()
+        .filter(|row| is_pair_trade(row[1]))
+        .collect();
+    assert_eq!(b_first8.len(), 56);
+    assert_eq!(b_second8.len(), 56);
+    for [lookup, out_uid, _, target_site] in &b_first8 {
+        assert_eq!(lookup, out_uid);
+        assert!(*out_uid >= 0x6000_2600, "rebased marker UID 0x{out_uid:08X}");
+        assert_eq!(endpoints8[out_uid].0, *target_site);
+    }
+    for [source, in_trade, out_uid, out_trade, source_again] in &b_second8 {
+        assert_eq!(source, source_again);
+        assert_eq!(in_trade, out_trade);
+        assert!(*out_uid >= 0x6000_2600, "rebased marker UID 0x{out_uid:08X}");
+        assert_eq!(endpoints8[out_uid].1, *source);
+    }
+    // Specifically check Poznań (slot 4, uid 16386) <-> Swarzędz (slot 6, uid 16388) => B2.
+    let b2_id = trade_pair_id(trade_pair_round(4, 6)).unwrap();
+    let poznan_to_swarzedz = b_second8
+        .iter()
+        .find(|row| row[0] == 16386 && row[1] == b2_id)
+        .expect("Poznan -> Swarzedz B2 row");
+    assert_eq!(endpoints8[&poznan_to_swarzedz[2]], (16388, 16386));
+    let swarzedz_to_poznan = b_second8
+        .iter()
+        .find(|row| row[0] == 16388 && row[1] == b2_id)
+        .expect("Swarzedz -> Poznan B2 row");
+    assert_eq!(endpoints8[&swarzedz_to_poznan[2]], (16386, 16388));
 }

@@ -182,6 +182,7 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             MARKER_LOCAL_B[city_index],
             PARTNERS[city_index],
             None,
+            &[0; 6],
             0.0, // the ring road runs along the border
             0x534D_0019,
         );
@@ -210,14 +211,15 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             MARKER_LOCAL_B[city_index],
             PARTNERS[city_index],
             Some(&LINK_IDS[city_index]),
+            &[0; 6],
             0.0,
-            0x534D_0025,
+            0x534D_002D,
         );
     }
     assert!(
         full.cities
             .iter()
-            .all(|city| city.as_ref().expect("tail").unit_count == 37)
+            .all(|city| city.as_ref().expect("tail").unit_count == 45)
     );
     // Explicit T1 (top-left) link targets/positions: T3, B1, B2, B3 at 10% offsets.
     let t1 = UnitTable::parse(&full.cities[0].as_ref().expect("tail").unit_table).unwrap();
@@ -250,16 +252,22 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
         ),
     ];
     for (offset, &(id, position, site)) in expected_t1.iter().enumerate() {
-        let link = &t1.units[23 + 3 * offset];
+        let base = 23 + 5 * offset;
+        let link = &t1.units[base];
         assert_eq!(link.id, id);
         assert_eq!(link.position, position);
         assert_eq!(link.site_uid(), Some(site));
         assert_eq!(
             link.connections,
-            vec![(24 + 3 * offset) as u32, (25 + 3 * offset) as u32]
+            vec![
+                (base + 1) as u32,
+                (base + 2) as u32,
+                (base + 3) as u32,
+                (base + 4) as u32
+            ]
         );
     }
-    assert_eq!(t1.units[33].connections, vec![32]);
+    assert_eq!(t1.units[39].connections, vec![38]);
     // Explicit B3 (bottom-right): partner is B2; targets T1, T2, T3, B1.
     let b3 = UnitTable::parse(&full.cities[5].as_ref().expect("tail").unit_table).unwrap();
     assert_eq!(
@@ -290,7 +298,7 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
         ),
     ];
     for (offset, &(id, position, site)) in expected_b3.iter().enumerate() {
-        let link = &b3.units[23 + 3 * offset];
+        let link = &b3.units[23 + 5 * offset];
         assert_eq!(link.id, id);
         assert_eq!(link.position, position);
         assert_eq!(link.site_uid(), Some(site));

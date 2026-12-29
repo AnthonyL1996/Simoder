@@ -35,6 +35,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         interchange_markers: &[],
         edge_markers: &markers,
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -140,6 +142,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         interchange_markers: &[],
         edge_markers: &[],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -167,12 +171,14 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         interchange_markers: &[],
         edge_markers: &[marker_a],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::full(),
     })
     .unwrap();
-    // 16 core units + 3 trade-link units + 1 marker = 20.
-    assert_eq!(full.units.len(), 20);
-    assert_eq!(full.next_uid(), 217);
+    // 16 core units + 5 trade-link units (link + road + rail + boat + air) + 1 marker = 22.
+    assert_eq!(full.units.len(), 22);
+    assert_eq!(full.next_uid(), 219);
     assert_eq!(
         full.units[16].id, 0x4109_A3CE,
         "indices 0 and 2: XOR 2"
@@ -180,21 +186,29 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
     assert_eq!(full.units[16].position, [1638.4, 0.0, SCHEMATIC_UNIT_Z]);
     assert_eq!(full.units[16].site_uid(), Some(CITY_BASE + 2));
     assert_eq!(full.units[16].uid, 213);
-    assert_eq!(full.units[16].connections, vec![17, 18]);
-    assert_eq!(full.units[17].id, 0xB942_6ECA);
-    assert_eq!(full.units[17].position, [16384.0, 0.0, -863.0]);
+    assert_eq!(full.units[16].connections, vec![17, 18, 19, 20]);
+    assert_eq!(full.units[17].id, 0xA70F_D2CA);
+    assert_eq!(full.units[17].position, [16384.0, 0.0, elevation]);
+    assert_eq!(full.units[17].site_uid(), Some(0));
+    assert_eq!(full.units[17].connections, vec![16]);
+    assert_eq!(full.units[18].id, 0xA30B_4F58);
+    assert_eq!(full.units[18].position, [16384.0, 0.0, elevation]);
+    assert_eq!(full.units[18].site_uid(), Some(0));
+    assert_eq!(full.units[18].connections, vec![16]);
+    assert_eq!(full.units[19].id, 0xB942_6ECA);
+    assert_eq!(full.units[19].position, [16384.0, 0.0, -863.0]);
     assert_eq!(
-        full.units[17].site_uid(),
+        full.units[19].site_uid(),
         Some(0),
         "remote proxies clone the donor portal's zero site bin"
     );
-    assert_eq!(full.units[17].connections, vec![16]);
-    assert_eq!(full.units[18].id, 0xC069_767C);
-    assert_eq!(full.units[18].position, [16384.0, 0.0, -155.3]);
-    assert_eq!(full.units[18].connections, vec![16]);
-    assert_eq!(full.units[19].id, 0x22DD_0345);
-    assert_eq!(full.units[19].position, marker_a.position);
-    assert_eq!(full.units[19].uid, 216);
+    assert_eq!(full.units[19].connections, vec![16]);
+    assert_eq!(full.units[20].id, 0xC069_767C);
+    assert_eq!(full.units[20].position, [16384.0, 0.0, -155.3]);
+    assert_eq!(full.units[20].connections, vec![16]);
+    assert_eq!(full.units[21].id, 0x22DD_0345);
+    assert_eq!(full.units[21].position, marker_a.position);
+    assert_eq!(full.units[21].uid, 218);
     // City 1 (middle): partner is the CD neighbour (city 0); CityBoxes are relative to city 1.
     let middle = city_unit_table(&CityUnitInputs {
         city_index: 1,
@@ -208,6 +222,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         interchange_markers: &[],
         edge_markers: &[],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -239,6 +255,8 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
         interchange_markers: &[],
         edge_markers: &[],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     })
     .unwrap();
@@ -271,6 +289,8 @@ fn city_unit_table_rejects_invalid_inputs() {
         interchange_markers: &[],
         edge_markers: &[],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     };
     assert!(matches!(
@@ -342,6 +362,8 @@ fn city_unit_table_rejects_invalid_inputs() {
         interchange_markers: &[],
         edge_markers: &[],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     };
     assert!(matches!(
@@ -390,6 +412,8 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
         interchange_markers: &[],
         edge_markers: &[],
         highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options,
     };
     // Isolated T2 (index 1): hub binds its own uid, and full() adds no trade links.
@@ -411,7 +435,7 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
     assert_eq!(connected_min.units[12].site_uid(), Some(CITY_BASE + 2));
     let connected_full = city_unit_table(&inputs(0, UnitOptions::full())).unwrap();
     assert_eq!(connected_full.units[12].site_uid(), Some(CITY_BASE + 2));
-    assert_eq!(connected_full.units.len(), 17 + 3 * 3);
+    assert_eq!(connected_full.units.len(), 17 + 3 * 5);
     let mut link_sites = Vec::new();
     let mut link_ids = Vec::new();
     for unit in &connected_full.units[17..] {
@@ -426,6 +450,43 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
         "links go to the connected non-partner cities only"
     );
     assert_eq!(link_ids, vec![0x4109_A3CF, 0x4109_A3C8, 0x4109_A3C9]);
+}
+
+#[test]
+fn ten_city_multicomponent_region_never_duplicates_trade_link_ids() {
+    ensure_game_data();
+    // City 8 shares component 0 only with city 0 (XOR = 8, unsupported), so city 8 has no
+    // supported road-connected partner and must not emit a second 0x4109_A3CD link to city 9.
+    let components = [0usize, 1, 1, 1, 1, 1, 1, 1, 0, 1];
+    let positions: Vec<(f32, f32)> = (0..10).map(|i| (i as f32 * 4096.0, 0.0)).collect();
+    let region_cities = cities(&positions);
+    let table = city_unit_table(&CityUnitInputs {
+        city_index: 8,
+        cities: &region_cities,
+        great_works: &[],
+        graph: UnitGraphInput {
+            city_components: &components,
+            great_work_components: &[],
+        },
+        road_elevation: -846.0,
+        portal_position: [0.0, 4096.0, -846.0],
+        portal_rotation: IDENTITY_ROTATION,
+        rail_portal: None,
+        interchange_markers: &[],
+        edge_markers: &[],
+        highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
+        options: UnitOptions::full(),
+    })
+    .expect("ten-city table");
+    let link_ids: Vec<u32> = table
+        .units
+        .iter()
+        .filter(|unit| (0x4109_A3C8..=0x4109_A3CF).contains(&unit.id))
+        .map(|unit| unit.id)
+        .collect();
+    assert_eq!(link_ids, vec![0x4109_A3CD]);
 }
 
 #[test]

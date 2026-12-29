@@ -409,6 +409,7 @@ pub fn assert_city_core(
     marker: [f32; 2],
     partner: usize,
     link_ids: Option<&[u32; 4]>,
+    city_components: &[usize; 6],
     junction_outset: f32,
     expected_next_uid: u32,
 ) {
@@ -543,15 +544,16 @@ pub fn assert_city_core(
                 .filter(|&index| index != city_index && index != partner)
                 .collect();
             assert_eq!(targets.len(), ids.len());
-            for (offset, (&target, &id)) in targets.iter().zip(ids).enumerate() {
-                let slot = cursor + 3 * offset;
+            let mut slot = cursor;
+            let mut uid_offset = 0u32;
+            for (&target, &id) in targets.iter().zip(ids) {
                 let link = &table.units[slot];
                 let delta = [
                     origins[target][0] - origin[0],
                     origins[target][1] - origin[1],
                 ];
-                let expected_uid =
-                    first_allocated + non_site_before_links as u32 + 3 * offset as u32;
+                let expected_uid = first_allocated + non_site_before_links as u32 + uid_offset;
+                let same_component = city_components[target] == city_components[city_index];
                 assert_eq!(link.id, id, "city {city_index} -> target {target}");
                 template_fields_match(link, 0x4109_A3C8, 0);
                 assert_eq!(
@@ -561,19 +563,41 @@ pub fn assert_city_core(
                 assert_eq!(link.rotation, IDENTITY_ROTATION);
                 assert_eq!(link.site_uid(), Some(CITY_UID_BASE + target as u32));
                 assert_eq!(link.uid, expected_uid);
-                assert_eq!(link.connections, vec![(slot + 1) as u32, (slot + 2) as u32]);
-                let remote_boat = &table.units[slot + 1];
+                let mut offset = 1usize;
+                let mut expected_conns = Vec::with_capacity(if same_component { 4 } else { 2 });
+                if same_component {
+                    let remote_road = &table.units[slot + offset];
+                    assert_eq!(remote_road.id, 0xA70F_D2CA);
+                    assert_eq!(remote_road.connections, vec![slot as u32]);
+                    assert_eq!(remote_road.uid, expected_uid + offset as u32);
+                    expected_conns.push((slot + offset) as u32);
+                    offset += 1;
+                    let remote_rail = &table.units[slot + offset];
+                    assert_eq!(remote_rail.id, 0xA30B_4F58);
+                    assert_eq!(remote_rail.connections, vec![slot as u32]);
+                    assert_eq!(remote_rail.uid, expected_uid + offset as u32);
+                    expected_conns.push((slot + offset) as u32);
+                    offset += 1;
+                }
+                let remote_boat = &table.units[slot + offset];
                 assert_eq!(remote_boat.id, 0xB942_6ECA);
                 assert_eq!(remote_boat.position, [delta[0], delta[1], -863.0]);
                 assert_eq!(remote_boat.connections, vec![slot as u32]);
-                assert_eq!(remote_boat.uid, expected_uid + 1);
-                let remote_air = &table.units[slot + 2];
+                assert_eq!(remote_boat.uid, expected_uid + offset as u32);
+                expected_conns.push((slot + offset) as u32);
+                offset += 1;
+                let remote_air = &table.units[slot + offset];
                 assert_eq!(remote_air.id, 0xC069_767C);
                 assert_eq!(remote_air.position, [delta[0], delta[1], -155.3]);
                 assert_eq!(remote_air.connections, vec![slot as u32]);
-                assert_eq!(remote_air.uid, expected_uid + 2);
+                assert_eq!(remote_air.uid, expected_uid + offset as u32);
+                expected_conns.push((slot + offset) as u32);
+                offset += 1;
+                assert_eq!(link.connections, expected_conns);
+                slot += offset;
+                uid_offset += offset as u32;
             }
-            cursor += 3 * ids.len();
+            cursor = slot;
             assert_eq!(
                 table.units.len(),
                 cursor + 2,

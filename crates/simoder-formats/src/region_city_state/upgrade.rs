@@ -15,7 +15,7 @@
 //! - [`RegionUpgradeLedger`] tracks the last synthesized revision applied to a saved region
 //!   directory in [`REGION_UPGRADE_LEDGER_FILE`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -327,12 +327,31 @@ pub fn append_unit_records_with_remap(
 ///
 /// # Errors
 ///
-/// Returns [`CityStateError`] if the state or a changed record fails validation.
+/// Returns [`CityStateError`] if the state exceeds [`MAX_RESIZED_STATE_BYTES`], if an owning or
+/// target slot in `additions` does not exist in the unit table, or if the state or a changed
+/// record fails validation.
 pub fn append_unit_connections(
     state: &[u8],
     additions: &BTreeMap<u32, Vec<u32>>,
 ) -> Result<Vec<u8>, CityStateError> {
+    if state.len() > MAX_RESIZED_STATE_BYTES {
+        return Err(CityStateError::StateTooLarge {
+            bytes: state.len(),
+            limit: MAX_RESIZED_STATE_BYTES,
+        });
+    }
+    if additions.is_empty() {
+        return Ok(state.to_vec());
+    }
     let walk = walk_state_maps(state)?;
+    let occupied: BTreeSet<u32> = walk.units.iter().map(|unit| unit.slot).collect();
+    for (&owner, slots) in additions {
+        if !occupied.contains(&owner) || slots.iter().any(|slot| !occupied.contains(slot)) {
+            return Err(CityStateError::InvalidStateTable {
+                offset: walk.maps_end,
+            });
+        }
+    }
     let mut out = Vec::with_capacity(state.len());
     let mut copied = 0usize;
     for unit in &walk.units {
@@ -342,17 +361,41 @@ pub fn append_unit_connections(
         let record = &state[unit.start..unit.end];
         let (count_offset, end) = connection_list_span(record)?;
         let mut words = connected_slots(record)?;
+        let original_len = words.len();
         for slot in slots {
             if !words.contains(slot) {
                 words.push(*slot);
             }
         }
+        let added_bytes = words.len().saturating_sub(original_len).checked_mul(4);
+        let projected_len = added_bytes.and_then(|bytes| out.len().checked_add(bytes));
+        if projected_len.is_none_or(|len| len > MAX_RESIZED_STATE_BYTES) {
+            return Err(CityStateError::StateTooLarge {
+                bytes: projected_len.unwrap_or(usize::MAX),
+                limit: MAX_RESIZED_STATE_BYTES,
+            });
+        }
+        let word_count = u32::try_from(words.len())
+            .map_err(|_| CityStateError::InvalidStateTable {
+                offset: unit.start + count_offset,
+            })?;
         out.extend_from_slice(&state[copied..unit.start + count_offset]);
-        out.extend_from_slice(&(words.len() as u32).to_be_bytes());
+        out.extend_from_slice(&word_count.to_be_bytes());
         for word in words {
             out.extend_from_slice(&word.to_be_bytes());
         }
         copied = unit.start + end;
+    }
+    let remaining = state.len() - copied;
+    let final_len = out.len().checked_add(remaining).ok_or(CityStateError::StateTooLarge {
+        bytes: usize::MAX,
+        limit: MAX_RESIZED_STATE_BYTES,
+    })?;
+    if final_len > MAX_RESIZED_STATE_BYTES {
+        return Err(CityStateError::StateTooLarge {
+            bytes: final_len,
+            limit: MAX_RESIZED_STATE_BYTES,
+        });
     }
     out.extend_from_slice(&state[copied..]);
     let check = walk_state_maps(&out)?;
@@ -368,7 +411,7 @@ pub fn append_unit_connections(
 ///
 /// # Errors
 ///
-/// Returns [`CityStateError`] if the record is truncated.
+/// Returns [`CityStateError`] if the record is truncated or has trailing bytes.
 pub fn connected_slots(record: &[u8]) -> Result<Vec<u32>, CityStateError> {
     let (count_offset, end) = connection_list_span(record)?;
     Ok((count_offset + 4..end)
@@ -378,6 +421,8 @@ pub fn connected_slots(record: &[u8]) -> Result<Vec<u32>, CityStateError> {
 }
 
 /// Byte span `(count offset, end)` of the `connections[]` list in one raw unit record.
+///
+/// Requires `end == record.len()` so callers never drop or shift trailing bytes.
 fn connection_list_span(record: &[u8]) -> Result<(usize, usize), CityStateError> {
     let truncated = |offset| CityStateError::TruncatedState { offset };
     if record.len() < 30 {
@@ -387,18 +432,25 @@ fn connection_list_span(record: &[u8]) -> Result<(usize, usize), CityStateError>
     let floats = usize::from(flags & 1 != 0)
         + usize::from(flags & 2 != 0) * 9
         + usize::from(flags & 4 != 0) * 3;
-    let bins = 30 + floats * 4 + 16;
-    let bin_count = read_word(record, bins).ok_or(truncated(bins))? as usize;
+    let bins = 30usize
+        .checked_add(floats * 4)
+        .and_then(|value| value.checked_add(16))
+        .ok_or_else(|| truncated(30))?;
+    let bin_count = read_word(record, bins).ok_or_else(|| truncated(bins))? as usize;
     let count_offset = bin_count
         .checked_mul(8)
         .and_then(|bytes| bytes.checked_add(bins + 4))
-        .ok_or(truncated(bins))?;
-    let count = read_word(record, count_offset).ok_or(truncated(count_offset))? as usize;
+        .ok_or_else(|| truncated(bins))?;
+    let count = read_word(record, count_offset).ok_or_else(|| truncated(count_offset))? as usize;
     let end = count
         .checked_mul(4)
         .and_then(|bytes| bytes.checked_add(count_offset + 4))
-        .filter(|&end| end <= record.len())
-        .ok_or(truncated(count_offset))?;
+        .ok_or_else(|| truncated(count_offset))?;
+    if end != record.len() {
+        return Err(CityStateError::InvalidStateTable {
+            offset: count_offset,
+        });
+    }
     Ok((count_offset, end))
 }
 
@@ -408,55 +460,22 @@ fn remap_unit_record_connections(
     new_slot: u32,
     slot_remap: &BTreeMap<u32, u32>,
 ) -> Result<Vec<u8>, CityStateError> {
-    if record.len() < 30 {
-        return Err(CityStateError::TruncatedState { offset: 0 });
-    }
-    let flags = u16::from_be_bytes([record[28], record[29]]);
-    let floats = usize::from(flags & 1 != 0)
-        + usize::from(flags & 2 != 0) * 9
-        + usize::from(flags & 4 != 0) * 3;
-    let bin_count_off = 30usize
-        .checked_add(floats * 4)
-        .and_then(|v| v.checked_add(16))
-        .ok_or(CityStateError::TruncatedState { offset: 30 })?;
-    let bin_count = read_word(record, bin_count_off).ok_or(CityStateError::TruncatedState {
-        offset: bin_count_off,
-    })? as usize;
-    let conn_count_off = bin_count_off
-        .checked_add(4)
-        .and_then(|v| v.checked_add(bin_count.checked_mul(8)?))
-        .ok_or(CityStateError::TruncatedState { offset: bin_count_off })?;
-    let conn_count = read_word(record, conn_count_off).ok_or(CityStateError::TruncatedState {
-        offset: conn_count_off,
-    })? as usize;
-    let conn_end = conn_count_off
-        .checked_add(4)
-        .and_then(|v| v.checked_add(conn_count.checked_mul(4)?))
-        .ok_or(CityStateError::TruncatedState {
+    let (conn_count_off, conn_end) = connection_list_span(record)?;
+    let remapped_conns: Vec<u32> = (conn_count_off + 4..conn_end)
+        .step_by(4)
+        .filter_map(|offset| read_word(record, offset))
+        .filter_map(|old_conn| slot_remap.get(&old_conn).copied())
+        .collect();
+    let remapped_count = u32::try_from(remapped_conns.len()).map_err(|_| {
+        CityStateError::InvalidStateTable {
             offset: conn_count_off,
-        })?;
-    if conn_end != record.len() {
-        return Err(CityStateError::InvalidStateTable {
-            offset: conn_count_off,
-        });
-    }
-
-    let mut remapped_conns = Vec::with_capacity(conn_count);
-    for i in 0..conn_count {
-        let old_conn = read_word(record, conn_count_off + 4 + i * 4).ok_or(
-            CityStateError::TruncatedState {
-                offset: conn_count_off + 4 + i * 4,
-            },
-        )?;
-        if let Some(&new_conn) = slot_remap.get(&old_conn) {
-            remapped_conns.push(new_conn);
         }
-    }
+    })?;
 
     let mut out = Vec::with_capacity(conn_count_off + 4 + remapped_conns.len() * 4);
     out.extend_from_slice(&new_slot.to_be_bytes());
     out.extend_from_slice(&record[4..conn_count_off]);
-    out.extend_from_slice(&(remapped_conns.len() as u32).to_be_bytes());
+    out.extend_from_slice(&remapped_count.to_be_bytes());
     for conn in remapped_conns {
         out.extend_from_slice(&conn.to_be_bytes());
     }

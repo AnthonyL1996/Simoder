@@ -293,7 +293,7 @@ footprint (an 8 km city in an 8 km region = 1000x562, in 16 km = 500x281, in 32 
 region = 63x35; a marker with a zero footprint on either axis keeps the retail 100x64 marker; a
 region-filling city aligns with the map frame; partial markers stay
  on the retail plate anchor; see
- [Icon scaling](../formats/region-mods.md#region-map-geometry-and-icons-map)). Retail templates
+ [Icon scaling](formats/region-mods.md#region-map-geometry-and-icons-map)). Retail templates
  are not resized. The retail
 
 ### 128-side regional site-0 state restored after the engine's save (Poznań R8)

@@ -433,4 +433,143 @@ fn a_played_city_without_a_junction_keeps_its_deposit_maps() {
     assert!(!plan.cities[0].deposit_maps_differ.is_empty());
     assert!(!plan.cities[0].is_fresh, "one unit was built during play");
     assert!(!plan.cities[0].default_apply_deposits);
+    assert!(
+        plan.safe_changes
+            .iter()
+            .any(|change| change.kind == "highway-junction-requires-full-reset"),
+        "missing highway junction must be surfaced in the plan"
+    );
+}
+
+#[test]
+fn upgrade_appends_missing_road_and_rail_portals_to_existing_tier_c2_link() {
+    let dir = tempdir().expect("tempdir");
+    let saved_units = vec![
+        encode_unit_at(0, 0x4109_A3CD, 100, [0.5, 0.5], Some(1027), &[1, 2, 3, 4]),
+        encode_unit_at(1, 0xA70F_D2CA, 101, [0.6, 0.5], Some(0), &[0]),
+        encode_unit_at(2, 0xA30B_4F58, 102, [0.7, 0.5], Some(0), &[0]),
+        encode_unit_at(3, 0xB942_6ECA, 103, [0.8, 0.5], Some(0), &[0]),
+        encode_unit_at(4, 0xC069_767C, 104, [0.9, 0.5], Some(0), &[0]),
+        encode_unit_at(5, 0x4109_A3CE, 105, [0.3, 0.3], Some(1028), &[6, 7]),
+        encode_unit_at(6, 0xB942_6ECA, 106, [1.5, 0.5], Some(0), &[5]),
+        encode_unit_at(7, 0xC069_767C, 107, [1.5, 0.6], Some(0), &[5]),
+    ];
+    let saved = build_state(64, 10, 1, &saved_units);
+    write_gz(
+        &dir.path().join("1026").join("state_file_10_1000.egb"),
+        &saved,
+    );
+
+    let baseline_units = vec![
+        encode_unit_at(0, 0x4109_A3CD, 100, [0.5, 0.5], Some(1027), &[1, 2, 3, 4]),
+        // Primary hub road portal moved in a newer baseline; must reuse slot 1, not duplicate.
+        encode_unit_at(1, 0xA70F_D2CA, 101, [0.65, 0.5], Some(0), &[0]),
+        encode_unit_at(2, 0xA30B_4F58, 102, [0.7, 0.5], Some(0), &[0]),
+        encode_unit_at(3, 0xB942_6ECA, 103, [0.8, 0.5], Some(0), &[0]),
+        encode_unit_at(4, 0xC069_767C, 104, [0.9, 0.5], Some(0), &[0]),
+        encode_unit_at(5, 0x4109_A3CE, 105, [0.3, 0.3], Some(1028), &[6, 7, 8, 9]),
+        encode_unit_at(6, 0xA70F_D2CA, 106, [1.5, 0.3], Some(0), &[5]),
+        encode_unit_at(7, 0xA30B_4F58, 107, [1.5, 0.4], Some(0), &[5]),
+        encode_unit_at(8, 0xB942_6ECA, 108, [1.5, 0.5], Some(0), &[5]),
+        encode_unit_at(9, 0xC069_767C, 109, [1.5, 0.6], Some(0), &[5]),
+    ];
+    let baseline = BTreeMap::from([(1026, ("city".to_owned(), build_state(64, 0, 1, &baseline_units)))]);
+
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    assert_eq!(
+        plan.cities[0].missing_unit_ids,
+        vec![0xA70F_D2CA, 0xA30B_4F58]
+    );
+
+    let result = apply_region_upgrade(dir.path(), &plan, &baseline, &RegionUpgradeOptions::default())
+        .expect("apply");
+    assert_eq!(result.appended_units_total, 2);
+
+    let patched = read_gz(&dir.path().join("1026").join("state_file_10_1000.egb"));
+    let units = extract_raw_unit_records(&patched).expect("units");
+    assert_eq!(units.len(), 10);
+    assert_eq!(
+        connected_slots(&units[0].raw).expect("primary hub conns"),
+        vec![1, 2, 3, 4],
+        "primary hub must keep its original portals"
+    );
+    assert_eq!(
+        connected_slots(&units[5].raw).expect("tier c2 conns"),
+        vec![6, 7, 8, 9],
+        "Tier C2 link must gain back-links to appended RoadPortal and RailPortal"
+    );
+    assert_eq!(units[8].id, 0xA70F_D2CA);
+    assert_eq!(connected_slots(&units[8].raw).expect("road conns"), vec![5]);
+    assert_eq!(units[9].id, 0xA30B_4F58);
+    assert_eq!(connected_slots(&units[9].raw).expect("rail conns"), vec![5]);
+}
+
+#[test]
+fn upgrade_emits_advisory_and_assigns_uids_even_above_i32_max() {
+    let dir = tempdir().expect("tempdir");
+    let saved_units = vec![
+        encode_unit_at(0, 0x4109_A3CD, 100, [0.5, 0.5], Some(1027), &[]),
+        encode_unit_at(1, 0x1234_5678, 101, [0.4, 0.4], None, &[]),
+    ];
+    let baseline_units = vec![
+        encode_unit_at(0, 0x4109_A3CD, 100, [0.5, 0.5], Some(1027), &[]),
+        // Non-site unit whose uid exceeds i32::MAX must still receive a fresh free uid.
+        encode_unit_at(1, 0xEAD3_8A03, i32::MAX as u32 + 5, [0.5, 0.5], None, &[]),
+        // Pair marker in region save tested separately below.
+    ];
+    let path = dir.path().join("1026").join("state_file_50_1000.egb");
+    write_gz(&path, &build_state(64, 50, 1, &saved_units));
+    let baseline = BTreeMap::from([(1026, ("city".to_owned(), build_state(64, 0, 9, &baseline_units)))]);
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    assert_eq!(plan.cities[0].missing_unit_ids, vec![0xEAD3_8A03]);
+    apply_region_upgrade(dir.path(), &plan, &baseline, &RegionUpgradeOptions::default())
+        .expect("apply");
+    let updated = extract_raw_unit_records(&read_gz(&path)).expect("units");
+    let added = updated
+        .iter()
+        .find(|unit| unit.id == 0xEAD3_8A03)
+        .expect("added CityBox");
+    assert!(
+        added.uid < i32::MAX as u32,
+        "uid above i32::MAX without site bin must be reassigned, got {}",
+        added.uid
+    );
+}
+
+#[test]
+fn upgrade_matches_pair_marker_when_twin_precedes_anchor_in_connections() {
+    let dir = tempdir().expect("tempdir");
+    let saved = build_state(
+        64,
+        50,
+        1,
+        &[
+            encode_unit_at(0, 0x8C9C_3F0F, 1026, [0.2, 0.5], None, &[2]),
+            encode_unit_at(1, 0x8C9C_3F0F, 1027, [0.8, 0.5], None, &[3]),
+            // Twin marker listed before anchor in connections[].
+            encode_unit_at(2, 0x9822_2E3C, 300, [0.26, 0.5], None, &[3, 0]),
+            encode_unit_at(3, 0x9822_2E3C, 301, [0.74, 0.5], None, &[2, 1]),
+        ],
+    );
+    let baseline = build_state(
+        64,
+        0,
+        1,
+        &[
+            encode_unit_at(0, 0x8C9C_3F0F, 1026, [0.2, 0.5], None, &[2]),
+            encode_unit_at(1, 0x8C9C_3F0F, 1027, [0.8, 0.5], None, &[3]),
+            encode_unit_at(2, 0x9822_2E3C, 300, [0.30, 0.5], None, &[0, 3]),
+            encode_unit_at(3, 0x9822_2E3C, 301, [0.70, 0.5], None, &[1, 2]),
+        ],
+    );
+    write_gz(&dir.path().join("0").join("state_file_50_1000.egb"), &saved);
+    let baseline = BTreeMap::from([(0, ("region".to_owned(), baseline))]);
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    assert!(
+        plan.cities[0].missing_unit_ids.is_empty(),
+        "reordered connections[] must still match existing pair markers"
+    );
 }

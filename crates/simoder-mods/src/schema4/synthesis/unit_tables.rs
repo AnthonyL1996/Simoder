@@ -85,7 +85,7 @@ pub const TELEMETRY_ID: u32 = 0x484E_6E46;
 /// Global controller unit id.
 pub const CONTROLLER_ID: u32 = 0xE970_8DA6;
 /// City box unit id (`0x29BFE583` bin = city uid).
-pub const CITY_BOX_ID: u32 = 0xEAD3_8A03;
+pub const CITY_BOX_ID: u32 = simoder_formats::symbol_dictionary::REGION_UNIT_CITY_BOX_ID;
 /// Map handler unit id (118 bins in the donor).
 pub const MAP_HANDLER_ID: u32 = 0xFDC1_2539;
 /// Donor data-view unit id.
@@ -97,27 +97,34 @@ pub const REGION_AUX_NORTH_ID: u32 = 0xC557_A5D1;
 /// Trading city connection hub (`0x29BFE583` bin = road-connected trade-partner uid, or the
 /// city's own uid when it is alone in its road component). This is the link id of an XOR 1 pair;
 /// a hub bound to another partner carries that pair's id.
-pub const TRADING_CITY_CONNECTION_ID: u32 = 0x4109_A3CD;
+pub const TRADING_CITY_CONNECTION_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_TRADING_HUB_ID;
 /// Rail portal unit id.
-pub const RAIL_PORTAL_ID: u32 = 0xA30B_4F58;
+pub const RAIL_PORTAL_ID: u32 = simoder_formats::symbol_dictionary::REGION_UNIT_RAIL_PORTAL_ID;
 /// Boat portal unit id.
-pub const BOAT_PORTAL_ID: u32 = 0xB942_6ECA;
+pub const BOAT_PORTAL_ID: u32 = simoder_formats::symbol_dictionary::REGION_UNIT_BOAT_PORTAL_ID;
 /// Air portal unit id.
-pub const AIR_PORTAL_ID: u32 = 0xC069_767C;
+pub const AIR_PORTAL_ID: u32 = simoder_formats::symbol_dictionary::REGION_UNIT_AIR_PORTAL_ID;
 /// Region edge-marker unit id.
 pub const EDGE_MARKER_UNIT_ID: u32 = super::state_templates::EDGE_MARKER_UNIT_ID;
 /// Great Works site unit id.
-pub const GREAT_WORK_SITE_ID: u32 = 0x0EAA_3965;
+pub const GREAT_WORK_SITE_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_GREAT_WORK_SITE_ID;
 /// Great Works aux unit id (two per Great Work).
-pub const GREAT_WORK_AUX_ID: u32 = 0xDA9F_C2BA;
+pub const GREAT_WORK_AUX_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_GREAT_WORK_AUX_ID;
 /// In-cluster pair marker (`0x98222E3C`).
-pub const PAIR_MARKER_ID: u32 = 0x9822_2E3C;
+pub const PAIR_MARKER_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_PAIR_MARKER_IN_CLUSTER_ID;
 /// City-side Great-Works proxy (`0x29BFE583` bin = Great-Work uid).
-pub const GREAT_WORK_CITY_PROXY_ID: u32 = 0x3232_4E80;
+pub const GREAT_WORK_CITY_PROXY_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_GREAT_WORK_PROXY_ID;
 /// City-side Great-Works link (`32324E80` <-> `8C214A11`).
-pub const GREAT_WORK_CITY_LINK_ID: u32 = 0x8C21_4A11;
+pub const GREAT_WORK_CITY_LINK_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_GREAT_WORK_LINK_ID;
 /// Trade-link template family (all `0x4109A3C8..CD` share one 945-bin set).
-pub const TRADE_LINK_TEMPLATE_ID: u32 = 0x4109_A3C8;
+pub const TRADE_LINK_TEMPLATE_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_TRADE_LINK_BASE;
 /// Schematic height of trading/link/pair units above the terrain (`244.7` m; donor trading z,
 /// about +1,090 m above the flat `-846` road level, matching Caspiar's schematic height).
 pub const SCHEMATIC_UNIT_Z: f32 = super::state_templates::TRADING_POSITION[2];
@@ -260,9 +267,18 @@ pub struct CityUnitInputs<'a> {
     pub interchange_markers: &'a [([f32; 3], [f32; 9])],
     /// City-local edge-marker placements from `RoadNetwork::edge_marker`.
     pub edge_markers: &'a [EdgeMarkerLocal],
-    /// City-local highway junction (`0xCDC29DB0`) from `RoadNetwork::highway_junction`. Without
-    /// one the zone tools stay locked after the player joins the highway.
+    /// City-local highway junction (`0xCDC29DB0`) from `RoadNetwork::highway_entry` (or
+    /// `RoadNetwork::highway_junction` when no entry node exists). Without one the zone tools stay
+    /// locked after the player joins the highway.
     pub highway_junction: Option<EdgeMarkerLocal>,
+    /// Optional per-city region-space resolved road portals in binding order (`&[]` allowed for
+    /// synthetic callers). Used by Tier C2 trade links to place each remote `0xA70FD2CA`
+    /// `RoadPortal` at the destination city's road portal in own-city local coordinates.
+    pub city_road_portals: &'a [EdgeMarkerLocal],
+    /// Optional per-city region-space rail portals in binding order (`&[]` allowed for synthetic
+    /// callers). Used by Tier C2 trade links to place each remote `0xA30B4F58` `RailPortal` at the
+    /// destination city's rail portal in own-city local coordinates.
+    pub city_rail_portals: &'a [Option<([f32; 3], [f32; 9])>],
     /// Unit tier options.
     pub options: UnitOptions,
 }
@@ -534,8 +550,8 @@ fn allocate_uids(units: &mut [UnitRecord]) -> Result<UnitTable, UnitPlanError> {
 /// deposit claim
 /// ratings come from [`RegionCityPlacement::deposit_ratings`], defaulting to
 /// [`ClaimRatings::ZERO`] when absent. Connections and uids are bound as documented on the module;
-/// anchor connections list component Great-Work site/aux units, the plot auxiliaries and
-/// the two plot auxiliaries, in that order.
+/// anchor connections list component Great-Work site/aux units, the plot auxiliaries and its own
+/// pair markers, in that order.
 ///
 /// The 155-bin `0x7C69400A` route controller and approach/junction/interchange markers of the full
 /// Confluence layout are not emitted here (residual; see `ANCHORS-CONTRACT.md`).
@@ -833,11 +849,11 @@ pub fn city_box_records(
 /// Slot order: telemetry, controller, `EAD38A03` per region city (binding order), `32324E80` per
 /// Great Work (binding order), `8C214A11` per attached Great Work, `FDC12539`, `F9CB4467`,
 /// `C557A5D1`, `9085E5AC`, `4109A3CD` hub, `A70FD2CA` road portal, `A30B4F58` rail portal,
-/// `B9426ECA` boat portal, `C069767C` air portal, (`trade_link`, `B9426ECA`, `C069767C`) per
-/// non-partner, non-isolated city when `trade_links`, then one `0x22DD0345` per supplied edge
-/// marker and the `0xCDC29DB0` highway junction when supplied. City-unit map coordinates
-/// normalize by the city's box X half (`width / 2`, see
-/// [`RegionCityPlacement::box_half_meters`]); the donor 8 km city uses `4096`.
+/// `B9426ECA` boat portal, `C069767C` air portal, (`trade_link`, [`A70FD2CA`, `A30B4F58` when in
+/// the same road component], `B9426ECA`, `C069767C`) per non-partner, non-isolated city when
+/// `trade_links`, then one `0x22DD0345` per supplied edge marker and the `0xCDC29DB0` highway
+/// junction when supplied. City-unit map coordinates normalize by the city's box X half
+/// (`width / 2`, see [`RegionCityPlacement::box_half_meters`]); the donor 8 km city uses `4096`.
 ///
 /// # Errors
 ///
@@ -857,9 +873,25 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         interchange_markers,
         edge_markers,
         highway_junction,
+        city_road_portals,
+        city_rail_portals,
         options,
     } = *inputs;
     validate_common(cities, great_works, &graph)?;
+    if !city_road_portals.is_empty() && city_road_portals.len() != cities.len() {
+        return Err(UnitPlanError::GraphLength {
+            field: "city_road_portals",
+            expected: cities.len(),
+            actual: city_road_portals.len(),
+        });
+    }
+    if !city_rail_portals.is_empty() && city_rail_portals.len() != cities.len() {
+        return Err(UnitPlanError::GraphLength {
+            field: "city_rail_portals",
+            expected: cities.len(),
+            actual: city_rail_portals.len(),
+        });
+    }
     let city = cities
         .get(city_index)
         .ok_or(UnitPlanError::CityOutOfRange {
@@ -964,6 +996,7 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
     if let Some(link_id) = trade_link_unit_id(city_index, partner_index) {
         trading.id = link_id;
     }
+    let trading_id = trading.id;
     trading.set_site_uid(partner_uid)?;
     let near_hub = |position: [f32; 3]| {
         (position[0] - TRADING_LOCAL_DONOR[0]).hypot(position[1] - TRADING_LOCAL_DONOR[1])
@@ -1031,10 +1064,14 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         boat_slot as u32,
         air_slot as u32,
     ]);
-    // 9. Optional Tier C2 other-city trade links with remote boat/air proxies. An isolated city
-    // has no B trade rows, and a pair with an isolated target is not road-connected: neither gets
-    // a link (connected-pairScope evidence, Fixture B2 detached).
-    if options.trade_links && !is_isolated_city(city_index, graph.city_components) {
+    // 9. Optional Tier C2 other-city trade links with remote boat/air proxies. A city with no
+    // supported road-connected partner (alone in its component, or only paired at XOR >= 8) emits
+    // no Tier C2 links, and a link id equal to the trading hub id is skipped so no city ever holds
+    // a trade-link unit id twice.
+    if options.trade_links
+        && !is_isolated_city(city_index, graph.city_components)
+        && partner_index != city_index
+    {
         for (target_index, &target) in cities.iter().enumerate() {
             if target_index == partner_index
                 || is_isolated_city(target_index, graph.city_components)
@@ -1044,6 +1081,9 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
             let Some(link_id) = trade_link_unit_id(city_index, target_index) else {
                 continue;
             };
+            if link_id == trading_id {
+                continue;
+            }
             let mut link = template(TRADE_LINK_TEMPLATE_ID, 0)?;
             link.id = link_id;
             link.set_site_uid(target.uid)?;
@@ -1064,6 +1104,55 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
                 target.x_meters - city.x_meters,
                 target.y_meters - city.y_meters,
             ];
+            let same_road_component = graph.city_components[target_index] == city_component;
+            let mut link_connections = Vec::with_capacity(if same_road_component { 4 } else { 2 });
+            if same_road_component {
+                let mut remote_road =
+                    donor_record(donor_units, 8, super::road_network::ROAD_PORTAL_ID)?;
+                if let Some(target_portal) = city_road_portals.get(target_index) {
+                    remote_road.place(
+                        [
+                            target_portal.position[0] - city.x_meters,
+                            target_portal.position[1] - city.y_meters,
+                            target_portal.position[2],
+                        ],
+                        target_portal.rotation,
+                        map_half,
+                    );
+                } else {
+                    remote_road.place(
+                        [relative[0], relative[1], road_elevation],
+                        IDENTITY_ROTATION,
+                        map_half,
+                    );
+                }
+                remote_road.uid = 0;
+                remote_road.set_connections(vec![link_slot as u32]);
+                link_connections.push(units.len() as u32);
+                units.push(remote_road);
+                let mut remote_rail = donor_record(donor_units, 9, RAIL_PORTAL_ID)?;
+                if let Some(Some((rail_pos, rail_rot))) = city_rail_portals.get(target_index) {
+                    remote_rail.place(
+                        [
+                            rail_pos[0] - city.x_meters,
+                            rail_pos[1] - city.y_meters,
+                            rail_pos[2],
+                        ],
+                        *rail_rot,
+                        map_half,
+                    );
+                } else {
+                    remote_rail.place(
+                        [relative[0], relative[1], road_elevation],
+                        IDENTITY_ROTATION,
+                        map_half,
+                    );
+                }
+                remote_rail.uid = 0;
+                remote_rail.set_connections(vec![link_slot as u32]);
+                link_connections.push(units.len() as u32);
+                units.push(remote_rail);
+            }
             let mut remote_boat = donor_record(donor_units, 10, BOAT_PORTAL_ID)?;
             remote_boat.place(
                 [relative[0], relative[1], REMOTE_BOAT_Z],
@@ -1072,7 +1161,7 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
             );
             remote_boat.uid = 0;
             remote_boat.set_connections(vec![link_slot as u32]);
-            let remote_boat_slot = units.len();
+            link_connections.push(units.len() as u32);
             units.push(remote_boat);
             let mut remote_air = donor_record(donor_units, 11, AIR_PORTAL_ID)?;
             remote_air.place(
@@ -1082,9 +1171,9 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
             );
             remote_air.uid = 0;
             remote_air.set_connections(vec![link_slot as u32]);
-            let remote_air_slot = units.len();
+            link_connections.push(units.len() as u32);
             units.push(remote_air);
-            units[link_slot].set_connections(vec![remote_boat_slot as u32, remote_air_slot as u32]);
+            units[link_slot].set_connections(link_connections);
         }
     }
     // 10. Explicit edge-marker units (0x22DD0345): no path property exists in v6; these units are

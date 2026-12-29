@@ -356,8 +356,8 @@ pub use synthesis::{
     PLOT_AUX_Z_OFFSET, ROAD_AUX_TAIL_ID, ROUTE_CONTROLLER_ID, SHARED_PLOT_ANCHOR_ID,
     SINGLETON_CONTROL_W3_6_ID, SOUTH_PLOT_AUX_ID, SOUTH_PLOT_AUX_Y_OFFSET, SharedPlotCapture,
     SharedPlotCity, SharedPlotDescriptor, SharedPlotError, SharedPlotGreatWork, SharedPlotPair,
-    SharedPlotPairAux, SharedPlotRoadMarker, SparseUnitTable, pair_marker_family,
-    shared_plot_region_unit_table,
+    SharedPlotPairAux, SharedPlotRoadMarker, SparseUnitTable, is_pair_marker_id,
+    pair_marker_family, shared_plot_region_unit_table,
 };
 pub use synthesis::{
     CASPIAR_TEMPLATE_CATALOG_GROUP, CITY_UNIT_BASE_RECORDS, CITY_UNIT_TEMPLATE_CATALOG_GROUP,
@@ -436,16 +436,18 @@ pub use synthesis::{
     rewrite_ep1_city_state, validate_confluence_geometry,
 };
 pub use synthesis::{
-    ConnectivityExpectation, ConnectivitySummary, EdgeMarkerLocal, EdgeMarkerSpec, EgbError,
-    HighwayEntry, INVALID_SLOT, JUNCTION_OUTSET_METERS, PATH_SET_VERSION, PORTAL_JUNCTION_METERS,
-    PORTAL_JUNCTION_MIN_METERS, PathSet, PathSetError, PathSetPath, PathSetPointMeta,
+    CityRoadEntry, ConnectivityExpectation, ConnectivitySummary, EdgeMarkerLocal, EdgeMarkerSpec,
+    EgbError, HighwayEntry, INVALID_SLOT, JUNCTION_OUTSET_METERS, PATH_SET_VERSION,
+    PORTAL_JUNCTION_METERS, PORTAL_JUNCTION_MIN_METERS, PathSet, PathSetError, PathSetPath,
+    PathSetPointMeta,
     PathSetRoute, PathSetSegment, PathSetTangentMode, RailSpec, RegionalEgbInput,
     RegionalEgbOutput, RegionalPortal, RoadNetwork, RoadNetworkError, RoadSegment2, RoadSpec,
-    StateEgbTail, UnitError, UnitGraphInput, UnitOptions, UnitPlanError, UnitRecord, UnitTable,
-    WaterwaySpec, build_regional_egb, build_regional_egb_skipping_city_tails,
-    build_shared_plot_region_units, city_box_records, city_unit_table, decode_pathset,
-    decode_pathset_prefix, donor_city_units, encode_pathset, map_xy, portal_rotation_for_segments,
-    region_unit_table, trade_link_unit_id, trade_pair_family, trade_partner_index,
+    RouteUnitUids, StateEgbTail, UnitError, UnitGraphInput, UnitOptions, UnitPlanError,
+    UnitRecord, UnitTable, WaterwaySpec, build_regional_egb,
+    build_regional_egb_skipping_city_tails, build_shared_plot_region_units, city_box_records,
+    city_unit_table, decode_pathset, decode_pathset_prefix, donor_city_units, encode_pathset,
+    map_xy, pair_marker_uids_from_unit_table, portal_rotation_for_segments, region_unit_table,
+    route_unit_uids_from_unit_table, trade_link_unit_id, trade_pair_family, trade_partner_index,
 };
 pub use synthesis::{
     DepositBinTiers, HAS_COAL_BIN_ID, HAS_OIL_BIN_ID, HAS_ORE_BIN_ID, HAS_WATER_BIN_ID,

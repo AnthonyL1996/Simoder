@@ -438,7 +438,7 @@ impl UnitRecord {
             return;
         }
         let half = half_x.abs().max(half_y.abs());
-        if !(half > 0.0) {
+        if half <= 0.0 {
             return;
         }
         let scale = half / REGION_PLOT_BASE_HALF_METERS;

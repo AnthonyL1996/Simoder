@@ -153,12 +153,14 @@ pub use region_units::{
     PLOT_AUX_Z_OFFSET, ROAD_AUX_TAIL_ID, ROUTE_CONTROLLER_ID, SHARED_PLOT_ANCHOR_ID,
     SINGLETON_CONTROL_W3_6_ID, SOUTH_PLOT_AUX_ID, SOUTH_PLOT_AUX_Y_OFFSET, SharedPlotCapture,
     SharedPlotCity, SharedPlotDescriptor, SharedPlotError, SharedPlotGreatWork, SharedPlotPair,
-    SharedPlotPairAux, SharedPlotRoadMarker, pair_marker_family, shared_plot_region_unit_table,
+    SharedPlotPairAux, SharedPlotRoadMarker, is_pair_marker_id, pair_marker_family,
+    shared_plot_region_unit_table,
 };
 pub use regional_egb::{
     ConnectivitySummary, EdgeMarkerSpec, EgbError, RegionalEgbInput, RegionalEgbOutput,
-    RegionalPortal, StateEgbTail, build_regional_egb, build_regional_egb_skipping_city_tails,
-    build_shared_plot_region_units,
+    RegionalPortal, RouteUnitUids, StateEgbTail, build_regional_egb,
+    build_regional_egb_skipping_city_tails, build_shared_plot_region_units,
+    pair_marker_uids_from_unit_table, route_unit_uids_from_unit_table,
 };
 pub use resample::{ResampleError, masks_downsample};
 pub use retail::{
@@ -167,12 +169,13 @@ pub use retail::{
     city_state_instances, fnv1a_32, region_identities, sanitize_slug,
 };
 pub use road_network::{
-    CITY_BOX_HALF_METERS, ConnectivityExpectation, EDGE_MARKER_ATTACH_TOLERANCE_METERS,
-    EDGE_MARKER_ID, EDGE_MARKER_INSET_METERS, EdgeMarkerLocal, GREAT_WORK_ATTACH_TOLERANCE_METERS,
-    HighwayEntry, JUNCTION_OUTSET_METERS, PORTAL_ATTACHABLE_ENTRIES, PORTAL_JUNCTION_METERS,
-    PORTAL_JUNCTION_MIN_METERS, PORTAL_ON_ROAD_TOLERANCE_METERS, PORTAL_VERTEX_EPSILON_METERS,
-    REGION_BORDER_BAND_FRACTION, ROAD_PORTAL_ID, RailSpec, RoadNetwork, RoadNetworkError,
-    RoadSegment2, RoadSpec, WaterwaySpec, portal_rotation_for_segments,
+    CITY_BOX_HALF_METERS, CityRoadEntry, ConnectivityExpectation,
+    EDGE_MARKER_ATTACH_TOLERANCE_METERS, EDGE_MARKER_ID, EDGE_MARKER_INSET_METERS, EdgeMarkerLocal,
+    GREAT_WORK_ATTACH_TOLERANCE_METERS, HighwayEntry, JUNCTION_OUTSET_METERS,
+    PORTAL_ATTACHABLE_ENTRIES, PORTAL_JUNCTION_METERS, PORTAL_JUNCTION_MIN_METERS,
+    PORTAL_ON_ROAD_TOLERANCE_METERS, PORTAL_VERTEX_EPSILON_METERS, REGION_BORDER_BAND_FRACTION,
+    ROAD_PORTAL_ID, RailSpec, RoadNetwork, RoadNetworkError, RoadSegment2, RoadSpec, WaterwaySpec,
+    portal_rotation_for_segments,
 };
 pub use shared_plot_plan::{
     SharedPlotCityContext, SharedPlotGreatWorkContext, SharedPlotPlanError, shared_plot_descriptor,

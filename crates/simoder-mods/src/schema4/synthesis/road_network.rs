@@ -77,8 +77,10 @@
 //! `src-tauri/src/mod_flow_map_editor_terrain.rs:847-1009` (80 m-inside border markers), and the
 //! validated Half-Coast / SuperFlat road corridor.
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 
+use smallvec::SmallVec;
 use thiserror::Error;
 
 use super::pathset::{PathSetError, PathSetRoute, PathSetTangentMode, encode_pathset};
@@ -89,7 +91,7 @@ use crate::schema4::transport::{
 };
 
 /// `cRoadPortal` unit id (`0xA70FD2CA`).
-pub const ROAD_PORTAL_ID: u32 = 0xA70F_D2CA;
+pub const ROAD_PORTAL_ID: u32 = simoder_formats::symbol_dictionary::REGION_UNIT_ROAD_PORTAL_ID;
 /// Region edge-marker unit id (`0x22DD0345`).
 pub const EDGE_MARKER_ID: u32 = 0x22DD_0345;
 /// Entry ids that accept a RoadPortal / edge-marker rotation (OpenSCP `authoring.rs:125-128`).
@@ -199,6 +201,19 @@ pub struct HighwayEntry {
     /// Junction (`0xCDC29DB0`) on the entry node.
     pub junction: EdgeMarkerLocal,
     /// Road portal (`0xA70FD2CA`) on the highway beyond it.
+    pub portal: EdgeMarkerLocal,
+}
+
+/// Edge marker, highway junction and road portal resolved together from a single portal-trail walk
+/// in [`RoadNetwork::resolve_city_entry`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CityRoadEntry {
+    /// Edge marker (`0x22DD0345`) placed inside the city border on the authored portal road.
+    pub edge_marker: EdgeMarkerLocal,
+    /// Highway junction (`0xCDC29DB0`) on the entry node or outside the city border.
+    pub junction: EdgeMarkerLocal,
+    /// Road portal (`0xA70FD2CA`) moved out along the highway when an entry node exists, or kept
+    /// at the authored portal otherwise.
     pub portal: EdgeMarkerLocal,
 }
 
@@ -358,6 +373,55 @@ struct NetworkSegment {
     entry_id: u32,
 }
 
+/// One incident road edge in [`RoadNetwork::road_adj`].
+#[derive(Debug, Clone, Copy)]
+struct RoadAdj {
+    to: u32,
+    segment: u32,
+    length: f32,
+    entry_id: u32,
+}
+
+/// Precomputed 3-way `stub` (`0x7BCA0112`) T-crossing with two collinear highway arms.
+#[derive(Debug, Clone, Copy)]
+struct StubCrossing {
+    slot: u32,
+    highway_arms: [[f32; 2]; 2],
+    highway_dot: f32,
+    stem_end: u32,
+    stem_dir: [f32; 2],
+}
+
+/// Deterministic min-heap entry for Dijkstra over road vertices.
+#[derive(Debug, Clone, Copy)]
+struct HeapState {
+    dist: f32,
+    slot: u32,
+}
+
+impl PartialEq for HeapState {
+    fn eq(&self, other: &Self) -> bool {
+        self.slot == other.slot && self.dist.total_cmp(&other.dist) == Ordering::Equal
+    }
+}
+
+impl Eq for HeapState {}
+
+impl Ord for HeapState {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .dist
+            .total_cmp(&self.dist)
+            .then_with(|| other.slot.cmp(&self.slot))
+    }
+}
+
+impl PartialOrd for HeapState {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// Welded region road network in region coordinates.
 #[derive(Debug, Clone)]
 pub struct RoadNetwork {
@@ -365,6 +429,12 @@ pub struct RoadNetwork {
     points: Vec<[f32; 3]>,
     routes: Vec<NetworkRoute>,
     segments: Vec<NetworkSegment>,
+    /// Precomputed road-only adjacency list indexed by point slot.
+    road_adj: Vec<SmallVec<[RoadAdj; 4]>>,
+    /// Sorted unique point slots with at least one incident road segment.
+    road_vertices: Vec<u32>,
+    /// Precomputed 3-`stub` T-crossings shared by interchange markers and `highway_entry`.
+    stub_crossings: Vec<StubCrossing>,
 }
 
 /// Normalize `-0.0` to `+0.0` and return the bits used as the vertex weld key.
@@ -596,11 +666,15 @@ impl RoadNetwork {
                 points: slots,
             });
         }
+        let (road_adj, road_vertices, stub_crossings) = build_road_graph_index(&points, &segments);
         Ok(Self {
             elevation: road_elevation,
             points,
             routes,
             segments,
+            road_adj,
+            road_vertices,
+            stub_crossings,
         })
     }
 
@@ -819,87 +893,17 @@ impl RoadNetwork {
         origin: [f32; 2],
         city_half: [f32; 2],
     ) -> Vec<([f32; 3], [f32; 9])> {
-        const STUB_ENTRY_ID: u32 = 0x7BCA_0112;
         const MARKER_BACK_FROM_PORTAL_METERS: f32 = 40.0;
         const MAX_OUTSIDE_BORDER_METERS: f32 = 20_000.0;
 
-        let hx = city_half[0];
-        let hy = city_half[1];
-        if !(hx.is_finite() && hy.is_finite() && hx > 0.0 && hy > 0.0) {
+        if !valid_city_half(city_half) {
             return Vec::new();
         }
-        // Find unique 3-way stub-only junction vertex indices.
-        let mut junctions: Vec<u32> = Vec::new();
-        for seg in &self.segments {
-            if seg.entry_id != STUB_ENTRY_ID {
-                continue;
-            }
-            for &idx in &[seg.start, seg.end] {
-                if !junctions.contains(&idx) {
-                    let stub_degree = self
-                        .segments
-                        .iter()
-                        .filter(|s| {
-                            s.entry_id == STUB_ENTRY_ID && (s.start == idx || s.end == idx)
-                        })
-                        .count();
-                    if stub_degree == 3 {
-                        junctions.push(idx);
-                    }
-                }
-            }
-        }
+        let [hx, hy] = city_half;
         let mut out = Vec::new();
-        for c_idx in junctions {
-            let c_pt = self.points[c_idx as usize];
-            let arms: Vec<[f32; 3]> = self
-                .segments
-                .iter()
-                .filter(|s| {
-                    s.entry_id == STUB_ENTRY_ID && (s.start == c_idx || s.end == c_idx)
-                })
-                .map(|s| {
-                    let other = if s.start == c_idx { s.end } else { s.start };
-                    self.points[other as usize]
-                })
-                .collect();
-            if arms.len() != 3 {
-                continue;
-            }
-            // Identify the true T-prefab stem geometrically: the two highway arms are collinear
-            // (dot close to -1.0), so the remaining third arm is the perpendicular stem. Never
-            // pick by closest-to-origin alone, or a neighboring city box claims a highway arm and
-            // emits a marker rotated 90 degrees.
-            let mut dirs = [[0.0_f32; 2]; 3];
-            let mut valid_dirs = true;
-            for (i, arm) in arms.iter().enumerate() {
-                let dx = arm[0] - c_pt[0];
-                let dy = arm[1] - c_pt[1];
-                let l = dx.hypot(dy);
-                if l <= 1e-6 {
-                    valid_dirs = false;
-                    break;
-                }
-                dirs[i] = [dx / l, dy / l];
-            }
-            if !valid_dirs {
-                continue;
-            }
-            let pairs = [(0usize, 1usize, 2usize), (0, 2, 1), (1, 2, 0)];
-            let (i_a, i_b, stem_idx) = pairs
-                .into_iter()
-                .min_by(|(a1, b1, _), (a2, b2, _)| {
-                    let d1 = dirs[*a1][0] * dirs[*b1][0] + dirs[*a1][1] * dirs[*b1][1];
-                    let d2 = dirs[*a2][0] * dirs[*b2][0] + dirs[*a2][1] * dirs[*b2][1];
-                    d1.partial_cmp(&d2).unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .expect("three arms always yield three pairs");
-            let highway_dot = dirs[i_a][0] * dirs[i_b][0] + dirs[i_a][1] * dirs[i_b][1];
-            if highway_dot > -0.5 {
-                continue;
-            }
-            let p_pt = arms[stem_idx];
-            let [stem_x, stem_y] = dirs[stem_idx];
+        for crossing in &self.stub_crossings {
+            let p_pt = self.points[crossing.stem_end as usize];
+            let [stem_x, stem_y] = crossing.stem_dir;
             let local_px = p_pt[0] - origin[0];
             let local_py = p_pt[1] - origin[1];
             let outside_x = (local_px.abs() - hx).max(0.0);
@@ -1017,6 +1021,54 @@ impl RoadNetwork {
             return None;
         }
         let trail = self.portal_trail(origin, portal_region)?;
+        self.edge_marker_from_trail(origin, &trail, city_half)
+    }
+
+    /// Resolve a city's edge marker, highway junction and road portal from a single portal-trail
+    /// walk.
+    ///
+    /// Returns `None` when `city_half` is invalid, the trail cannot be traced, the edge marker
+    /// cannot be placed, or neither [`Self::highway_entry`] nor [`Self::highway_junction`] yields a
+    /// junction placement.
+    pub fn resolve_city_entry(
+        &self,
+        origin: [f32; 2],
+        portal_region: [f32; 2],
+        city_half: [f32; 2],
+        authored_portal: EdgeMarkerLocal,
+    ) -> Option<CityRoadEntry> {
+        let [half_x, half_y] = city_half;
+        if !(half_x.is_finite()
+            && half_y.is_finite()
+            && half_x > EDGE_MARKER_INSET_METERS
+            && half_y > EDGE_MARKER_INSET_METERS)
+        {
+            return None;
+        }
+        let trail = self.portal_trail(origin, portal_region)?;
+        let edge_marker = self.edge_marker_from_trail(origin, &trail, city_half)?;
+        let (junction, portal) = match self.highway_entry_from_trail(origin, &trail, city_half) {
+            Some(entry) => (entry.junction, entry.portal),
+            None => (
+                self.highway_junction_from_trail(origin, &trail, city_half)?,
+                authored_portal,
+            ),
+        };
+        Some(CityRoadEntry {
+            edge_marker,
+            junction,
+            portal,
+        })
+    }
+
+    /// Place the edge marker along an already-resolved city-local portal trail.
+    fn edge_marker_from_trail(
+        &self,
+        origin: [f32; 2],
+        trail: &[[f32; 2]],
+        city_half: [f32; 2],
+    ) -> Option<EdgeMarkerLocal> {
+        let [half_x, half_y] = city_half;
         // Find where the trail crosses the closed city box [-half_x, half_x] x [-half_y, half_y].
         let inside = |p: [f32; 2]| p[0].abs() <= half_x && p[1].abs() <= half_y;
         let on_border = |p: [f32; 2]| p[0].abs() == half_x || p[1].abs() == half_y;
@@ -1075,75 +1127,121 @@ impl RoadNetwork {
     }
 
     /// Road trail from the portal to the nearest chain endpoint in city-local coordinates, as
-    /// described on [`Self::edge_marker`].
+    /// described on [`Self::edge_marker`], using the precomputed road adjacency index.
     fn portal_trail(&self, origin: [f32; 2], portal_region: [f32; 2]) -> Option<Vec<[f32; 2]>> {
-        let segments = self.city_segments(origin);
+        let local = |slot: u32| {
+            let point = self.points[slot as usize];
+            [point[0] - origin[0], point[1] - origin[1]]
+        };
         let portal_local = [portal_region[0] - origin[0], portal_region[1] - origin[1]];
-        let nearest = nearest_attachable(&segments, portal_local)?;
-        if nearest.distance > PORTAL_ON_ROAD_TOLERANCE_METERS {
+        let mut best_seg: Option<(usize, [f32; 2], f32)> = None;
+        for (index, segment) in self.segments.iter().enumerate() {
+            if !is_portal_attachable_entry(segment.entry_id) {
+                continue;
+            }
+            let seg2 = RoadSegment2 {
+                start: local(segment.start),
+                end: local(segment.end),
+                entry_id: segment.entry_id,
+            };
+            let (projection, _, dist) = project(portal_local, seg2);
+            if best_seg.is_none_or(|(_, _, best_dist)| dist < best_dist) {
+                best_seg = Some((index, projection, dist));
+            }
+        }
+        let (nearest_index, projection, nearest_dist) = best_seg?;
+        if nearest_dist > PORTAL_ON_ROAD_TOLERANCE_METERS {
             return None;
         }
-        let segment = segments[nearest.segment];
+        let segment = self.segments[nearest_index];
+        let start_local = local(segment.start);
+        let end_local = local(segment.end);
         // A portal within epsilon of a segment endpoint is treated as sitting on that vertex: every
         // road branch incident to the vertex is a candidate direction.
-        let vertex = if distance(portal_local, segment.start) <= PORTAL_VERTEX_EPSILON_METERS {
+        let vertex = if distance(portal_local, start_local) <= PORTAL_VERTEX_EPSILON_METERS {
             Some(segment.start)
-        } else if distance(portal_local, segment.end) <= PORTAL_VERTEX_EPSILON_METERS {
+        } else if distance(portal_local, end_local) <= PORTAL_VERTEX_EPSILON_METERS {
             Some(segment.end)
         } else {
             None
         };
-        let mut directions: Vec<MarkerDirection> = Vec::new();
-        match vertex {
-            Some(vertex) => {
-                for (index, candidate) in segments.iter().enumerate() {
-                    let far = if candidate.start == vertex {
-                        Some(candidate.end)
-                    } else if candidate.end == vertex {
-                        Some(candidate.start)
-                    } else {
-                        None
-                    };
-                    if let Some(far) = far {
-                        directions.push(MarkerDirection {
-                            previous_segment: index,
-                            far,
-                            initial_length: distance(vertex, far),
-                            initial_trail: vec![vertex, far],
-                        });
-                    }
-                }
-            }
-            None => {
-                for far in [segment.start, segment.end] {
-                    directions.push(MarkerDirection {
-                        previous_segment: nearest.segment,
-                        far,
-                        initial_length: distance(nearest.projection, far),
-                        initial_trail: vec![nearest.projection, far],
-                    });
-                }
-            }
-        }
-        // Nearest degree-1 chain endpoint along any branch.
         let mut best: Option<(f32, Vec<[f32; 2]>)> = None;
-        for direction in directions {
+        let mut consider = |initial_len: f32,
+                            initial_trail: Vec<[f32; 2]>,
+                            far: u32,
+                            previous_segment: u32| {
             let Some((extra, intermediates)) =
-                walk_to_endpoint(&segments, direction.far, direction.previous_segment)
+                self.walk_to_endpoint_indexed(far, previous_segment)
             else {
-                continue;
+                return;
             };
-            let total = direction.initial_length + extra;
+            let total = initial_len + extra;
             if best
                 .as_ref()
                 .is_none_or(|(best_total, _)| total < *best_total)
             {
-                let mut trail = direction.initial_trail;
-                trail.extend(intermediates);
+                let mut trail = initial_trail;
+                trail.extend(intermediates.into_iter().map(local));
                 best = Some((total, trail));
+            }
+        };
+        match vertex {
+            Some(slot) => {
+                let origin_pt = local(slot);
+                for adj in &self.road_adj[slot as usize] {
+                    let far_pt = local(adj.to);
+                    consider(adj.length, vec![origin_pt, far_pt], adj.to, adj.segment);
+                }
+            }
+            None => {
+                for far in [segment.start, segment.end] {
+                    let far_pt = local(far);
+                    consider(
+                        distance(projection, far_pt),
+                        vec![projection, far_pt],
+                        far,
+                        nearest_index as u32,
+                    );
+                }
             }
         }
         best.map(|(_, trail)| trail)
+    }
+
+    /// Walk from `vertex` away from `previous_segment` through degree-2 road vertices using
+    /// [`Self::road_adj`].
+    fn walk_to_endpoint_indexed(
+        &self,
+        vertex: u32,
+        previous_segment: u32,
+    ) -> Option<(f32, Vec<u32>)> {
+        let mut current = vertex;
+        let mut previous = previous_segment;
+        let mut walked = 0.0_f32;
+        let mut intermediates = Vec::new();
+        for _ in 0..self.segments.len() {
+            let mut found = None;
+            let mut count = 0usize;
+            for adj in &self.road_adj[current as usize] {
+                if adj.segment == previous {
+                    continue;
+                }
+                count += 1;
+                found = Some(*adj);
+            }
+            if count == 0 {
+                return Some((walked, intermediates));
+            }
+            if count > 1 {
+                return None;
+            }
+            let next = found.expect("count 1 implies one continuation");
+            walked += next.length;
+            current = next.to;
+            previous = next.segment;
+            intermediates.push(current);
+        }
+        None
     }
 
     /// Place the city's highway junction (`0xCDC29DB0`) and road portal (`0xA70FD2CA`) as the
@@ -1151,62 +1249,88 @@ impl RoadNetwork {
     ///
     /// The junction stands on the entry node: the first vertex of the trail
     /// [`Self::edge_marker`] follows where exactly one `highway`/`stub` piece meets exactly one
-    /// `access`/`city-spur` piece that leads into the city box, on or outside the city box border. It faces along the entry
-    /// piece, into the city.
+    /// `access`/`city-spur` piece that leads into the city box, on or outside the city box border.
+    /// It faces along the entry piece, into the city.
     ///
     /// The road portal stands outside the city box on the crossing nearest to the junction by
     /// road, but at least [`PORTAL_JUNCTION_MIN_METERS`] away. A crossing is a vertex of exactly
     /// three `stub` pieces, two of which run straight on; the portal faces along the one that
     /// leads away from the city. On a highway without such a crossing the portal stands on a
-    /// portal-attachable road piece about [`PORTAL_JUNCTION_METERS`] from the junction, never on a piece that
-    /// touches the junction, and faces away from it.
+    /// portal-attachable road piece about [`PORTAL_JUNCTION_METERS`] from the junction, never on a
+    /// piece that touches the junction, and faces away from it.
     ///
-    /// Returns `None` when the road has no entry node or the highway beyond it is too short.
+    /// Returns `None` when `city_half` is invalid, the road has no entry node, or the highway
+    /// beyond it is too short.
     pub fn highway_entry(
         &self,
         origin: [f32; 2],
         portal_region: [f32; 2],
         city_half: [f32; 2],
     ) -> Option<HighwayEntry> {
+        if !valid_city_half(city_half) {
+            return None;
+        }
+        let trail = self.portal_trail(origin, portal_region)?;
+        self.highway_entry_from_trail(origin, &trail, city_half)
+    }
+
+    /// Place the highway junction and road portal using an already-resolved city-local trail.
+    fn highway_entry_from_trail(
+        &self,
+        origin: [f32; 2],
+        trail: &[[f32; 2]],
+        city_half: [f32; 2],
+    ) -> Option<HighwayEntry> {
+        const STRAIGHT_ON_DOT: f32 = -0.95;
         let local = |slot: u32| {
             let point = self.points[slot as usize];
             [point[0] - origin[0], point[1] - origin[1]]
         };
         let within_box = |p: [f32; 2]| p[0].abs() < city_half[0] && p[1].abs() < city_half[1];
-        let trail = self.portal_trail(origin, portal_region)?;
         let (node, far) = trail.iter().enumerate().find_map(|(index, &vertex)| {
-            // Rail and water share the point list, so look at road vertices only.
-            let slot = self
-                .segments
-                .iter()
-                .flat_map(|segment| [segment.start, segment.end])
-                .find(|&slot| distance(local(slot), vertex) <= PORTAL_VERTEX_EPSILON_METERS)?;
-            let mut arms = self
-                .segments
-                .iter()
-                .filter(|segment| segment.start == slot || segment.end == slot);
-            let (first, second) = (arms.next()?, arms.next()?);
-            if arms.next().is_some() || within_box(vertex) {
+            if within_box(vertex) {
                 return None;
             }
-            let spur = match (is_highway_piece(first), is_highway_piece(second)) {
-                (true, false) if is_entry_piece(second) => second,
-                (false, true) if is_entry_piece(first) => first,
+            // Look up degree-2 road vertices only via the precomputed road index.
+            let slot = self
+                .road_vertices
+                .iter()
+                .copied()
+                .find(|&slot| distance(local(slot), vertex) <= PORTAL_VERTEX_EPSILON_METERS)?;
+            let arms = &self.road_adj[slot as usize];
+            let &[first, second] = arms.as_slice() else {
+                return None;
+            };
+            let spur = match (is_highway_entry_id(first.entry_id), is_highway_entry_id(second.entry_id)) {
+                (true, false) if is_entry_id(second.entry_id) => second,
+                (false, true) if is_entry_id(first.entry_id) => first,
                 _ => return None,
             };
-            let far = if spur.start == slot { spur.end } else { spur.start };
-            // The trail must reach the city box over the entry piece.
-            let inward: Vec<[f32; 2]> = if trail.get(index + 1) == Some(&local(far)) {
+            let node_pt = local(slot);
+            let far_pt = local(spur.to);
+            let spur_seg = RoadSegment2 {
+                start: node_pt,
+                end: far_pt,
+                entry_id: spur.entry_id,
+            };
+            let follows_spur = |p: [f32; 2]| {
+                distance(p, far_pt) <= PORTAL_VERTEX_EPSILON_METERS
+                    || project(p, spur_seg).2 <= PORTAL_ON_ROAD_TOLERANCE_METERS
+            };
+            // The trail must leave the node along the entry piece and enter the city box.
+            let inward: Vec<[f32; 2]> = if trail.get(index + 1).is_some_and(|&p| follows_spur(p)) {
                 trail[index..].to_vec()
-            } else {
+            } else if index > 0 && follows_spur(trail[index - 1]) {
                 trail[..=index].iter().rev().copied().collect()
+            } else {
+                return None;
             };
             let [half_x, half_y] = city_half.map(|half| half - PORTAL_VERTEX_EPSILON_METERS);
             let enters = inward.windows(2).any(|pair| {
                 let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
                 clip_segment_to_rect(x0, y0, x1, y1, half_x, half_y).is_some()
             });
-            (inward.get(1) == Some(&local(far)) && enters).then_some((slot, far))
+            enters.then_some((slot, spur.to))
         })?;
         let junction = EdgeMarkerLocal {
             position: [local(node)[0], local(node)[1], self.points[node as usize][2]],
@@ -1214,39 +1338,58 @@ impl RoadNetwork {
         };
 
         // Shortest road distance from the node over every road piece that does not enter a city or
-        // a Great Work.
-        let is_through = |segment: &NetworkSegment| {
-            !is_entry_piece(segment)
-                && segment.entry_id != RoadClass::GreatWorksAccess.entry_id()
+        // a Great Work, using a BinaryHeap over the road adjacency index.
+        let is_through_entry = |entry_id: u32| {
+            !is_entry_id(entry_id) && entry_id != RoadClass::GreatWorksAccess.entry_id()
         };
-        let length = |segment: &NetworkSegment| distance(local(segment.start), local(segment.end));
         let mut reached = vec![f32::INFINITY; self.points.len()];
-        let mut done = vec![false; self.points.len()];
+        let mut heap = BinaryHeap::new();
         reached[node as usize] = 0.0;
-        while let Some(current) = (0..reached.len())
-            .filter(|&slot| !done[slot] && reached[slot].is_finite())
-            .min_by(|&a, &b| reached[a].total_cmp(&reached[b]))
-        {
-            done[current] = true;
-            for segment in self.segments.iter().filter(|segment| is_through(segment)) {
-                let next = if segment.start as usize == current {
-                    segment.end as usize
-                } else if segment.end as usize == current {
-                    segment.start as usize
-                } else {
+        heap.push(HeapState {
+            dist: 0.0,
+            slot: node,
+        });
+        while let Some(HeapState { dist, slot }) = heap.pop() {
+            if dist > reached[slot as usize] {
+                continue;
+            }
+            for adj in &self.road_adj[slot as usize] {
+                if !is_through_entry(adj.entry_id) {
                     continue;
-                };
-                reached[next] = reached[next].min(reached[current] + length(segment));
+                }
+                let next_dist = dist + adj.length;
+                if next_dist < reached[adj.to as usize] {
+                    reached[adj.to as usize] = next_dist;
+                    heap.push(HeapState {
+                        dist: next_dist,
+                        slot: adj.to,
+                    });
+                }
             }
         }
         let outside_box = |p: [f32; 2]| p[0].abs() > city_half[0] || p[1].abs() > city_half[1];
-        let crossing = (0..self.points.len() as u32)
-            .filter(|&slot| {
-                let road = reached[slot as usize];
-                road.is_finite() && road >= PORTAL_JUNCTION_MIN_METERS && outside_box(local(slot))
+        let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
+        let crossing = self
+            .stub_crossings
+            .iter()
+            .filter(|crossing| {
+                let road = reached[crossing.slot as usize];
+                crossing.highway_dot < STRAIGHT_ON_DOT
+                    && road.is_finite()
+                    && road >= PORTAL_JUNCTION_MIN_METERS
+                    && outside_box(local(crossing.slot))
             })
-            .filter_map(|slot| Some((slot, self.crossing_direction(slot, origin)?)))
-            .min_by(|(a, _), (b, _)| reached[*a as usize].total_cmp(&reached[*b as usize]));
+            .min_by(|a, b| reached[a.slot as usize].total_cmp(&reached[b.slot as usize]))
+            .map(|crossing| {
+                let slot_local = local(crossing.slot);
+                let [first, second] = crossing.highway_arms;
+                let direction = if dot(first, slot_local) >= dot(second, slot_local) {
+                    first
+                } else {
+                    second
+                };
+                (crossing.slot, direction)
+            });
         let (position, direction) = match crossing {
             Some((slot, direction)) => {
                 let [x, y] = local(slot);
@@ -1304,40 +1447,6 @@ impl RoadNetwork {
         })
     }
 
-    /// Direction of a road portal on the vertex `slot`, if that is a highway crossing: exactly
-    /// three `stub` pieces, two of which run straight on. Of those two the portal takes the one
-    /// that leads away from the city at `origin`.
-    fn crossing_direction(&self, slot: u32, origin: [f32; 2]) -> Option<[f32; 2]> {
-        const STRAIGHT_ON_DOT: f32 = -0.95;
-        let point = |slot: u32| {
-            let point = self.points[slot as usize];
-            [point[0] - origin[0], point[1] - origin[1]]
-        };
-        let mut arms = Vec::new();
-        for segment in &self.segments {
-            let far = if segment.start == slot {
-                segment.end
-            } else if segment.end == slot {
-                segment.start
-            } else {
-                continue;
-            };
-            if segment.entry_id != RoadClass::Stub.entry_id() {
-                return None;
-            }
-            arms.push(unit_direction(point(slot), point(far))?);
-        }
-        let &[a, b, c] = arms.as_slice() else {
-            return None;
-        };
-        let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
-        let (first, second) = [(a, b), (a, c), (b, c)]
-            .into_iter()
-            .find(|&(first, second)| dot(first, second) < STRAIGHT_ON_DOT)?;
-        let outward = |arm: [f32; 2]| dot(arm, point(slot));
-        Some(if outward(first) >= outward(second) { first } else { second })
-    }
-
     /// Place the highway junction of a city whose road has no entry node (see
     /// [`Self::highway_entry`]): on the entry road,
     /// [`JUNCTION_OUTSET_METERS`] outside the city box border, facing into the city.
@@ -1347,15 +1456,29 @@ impl RoadNetwork {
     /// the border crossing. When the road outside the box is too short, the junction moves to the
     /// middle of that part, or onto the border when the road ends there.
     ///
-    /// Returns `None` in the cases in which [`Self::edge_marker`] finds no border crossing.
+    /// Returns `None` when `city_half` is invalid or in the cases in which [`Self::edge_marker`]
+    /// finds no border crossing.
     pub fn highway_junction(
         &self,
         origin: [f32; 2],
         portal_region: [f32; 2],
         city_half: [f32; 2],
     ) -> Option<EdgeMarkerLocal> {
-        let [half_x, half_y] = city_half;
+        if !valid_city_half(city_half) {
+            return None;
+        }
         let trail = self.portal_trail(origin, portal_region)?;
+        self.highway_junction_from_trail(origin, &trail, city_half)
+    }
+
+    /// Place the fallback highway junction using an already-resolved city-local portal trail.
+    fn highway_junction_from_trail(
+        &self,
+        origin: [f32; 2],
+        trail: &[[f32; 2]],
+        city_half: [f32; 2],
+    ) -> Option<EdgeMarkerLocal> {
+        let [half_x, half_y] = city_half;
         let inside = |p: [f32; 2]| p[0].abs() <= half_x && p[1].abs() <= half_y;
         let on_border = |p: [f32; 2]| p[0].abs() == half_x || p[1].abs() == half_y;
         // Part of the trail outside the box, ordered from the border outward.
@@ -1696,18 +1819,9 @@ impl RoadNetwork {
     }
 }
 
-/// One candidate direction from the portal toward a chain endpoint (edge-marker walk).
-struct MarkerDirection {
-    previous_segment: usize,
-    far: [f32; 2],
-    initial_length: f32,
-    initial_trail: Vec<[f32; 2]>,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct NearestAttachable {
     segment: usize,
-    projection: [f32; 2],
     distance: f32,
     distance_to_start: f32,
     distance_to_end: f32,
@@ -1787,14 +1901,13 @@ fn nearest_rotation_segment(
         if !accept(segment.entry_id) {
             continue;
         }
-        let (projection, t, dist) = project(position, segment);
+        let (_, t, dist) = project(position, segment);
         let length = distance(segment.start, segment.end);
         let distance_to_start = t * length + walk_chain(segments, index, segment.start);
         let distance_to_end = (1.0 - t) * length + walk_chain(segments, index, segment.end);
         if best.is_none_or(|current| dist < current.distance) {
             best = Some(NearestAttachable {
                 segment: index,
-                projection,
                 distance: dist,
                 distance_to_start,
                 distance_to_end,
@@ -1808,55 +1921,6 @@ fn nearest_rotation_segment(
 /// single-owner [`is_portal_attachable_entry`] predicate.
 fn nearest_attachable(segments: &[RoadSegment2], position: [f32; 2]) -> Option<NearestAttachable> {
     nearest_rotation_segment(segments, position, is_portal_attachable_entry)
-}
-
-/// Walk from `vertex` away from `previous_segment`, following the unique continuation at degree-2
-/// vertices through every road class (all road segments, including `access`/`city-spur`/
-/// `great-works-access`). Returns `(walked_distance, intermediates)` when the walk reaches a
-/// degree-1 endpoint, where `intermediates` lists every vertex after `vertex` up to and including
-/// the endpoint; returns `None` at a junction (two or more continuations) or when the walk revisits
-/// segments.
-fn walk_to_endpoint(
-    segments: &[RoadSegment2],
-    vertex: [f32; 2],
-    previous_segment: usize,
-) -> Option<(f32, Vec<[f32; 2]>)> {
-    let mut current = vertex;
-    let mut previous = previous_segment;
-    let mut walked = 0.0_f32;
-    let mut intermediates = Vec::new();
-    for _ in 0..segments.len() {
-        let mut found = None;
-        let mut count = 0usize;
-        for (index, candidate) in segments.iter().enumerate() {
-            if index == previous {
-                continue;
-            }
-            let far = if candidate.start == current {
-                Some(candidate.end)
-            } else if candidate.end == current {
-                Some(candidate.start)
-            } else {
-                None
-            };
-            if let Some(far) = far {
-                count += 1;
-                found = Some((index, far));
-            }
-        }
-        if count == 0 {
-            return Some((walked, intermediates));
-        }
-        if count > 1 {
-            return None;
-        }
-        let (next_index, far) = found.expect("count 1 implies one continuation");
-        walked += distance(current, far);
-        current = far;
-        previous = next_index;
-        intermediates.push(current);
-    }
-    None
 }
 
 /// Walk from `point` away from `previous` while the current point has exactly one other segment
@@ -2032,18 +2096,102 @@ fn edge_marker_outward_direction(
     Some(([dx / length, dy / length], index))
 }
 
-/// Whether `segment` is a piece of the regional highway that can lead to a city entry.
-fn is_highway_piece(segment: &NetworkSegment) -> bool {
-    [RoadClass::Highway, RoadClass::Stub]
-        .iter()
-        .any(|class| class.entry_id() == segment.entry_id)
+/// Whether `city_half` has finite, strictly positive half extents.
+fn valid_city_half(city_half: [f32; 2]) -> bool {
+    city_half[0].is_finite()
+        && city_half[1].is_finite()
+        && city_half[0] > 0.0
+        && city_half[1] > 0.0
 }
 
-/// Whether `segment` is a piece that leads from the highway into a city.
-fn is_entry_piece(segment: &NetworkSegment) -> bool {
-    [RoadClass::Access, RoadClass::CitySpur]
+/// Build the road-only adjacency list, sorted road-vertex list, and 3-`stub` T-crossing catalog.
+fn build_road_graph_index(
+    points: &[[f32; 3]],
+    segments: &[NetworkSegment],
+) -> (Vec<SmallVec<[RoadAdj; 4]>>, Vec<u32>, Vec<StubCrossing>) {
+    let mut road_adj: Vec<SmallVec<[RoadAdj; 4]>> = vec![SmallVec::new(); points.len()];
+    for (seg_idx, segment) in segments.iter().enumerate() {
+        let a = segment.start as usize;
+        let b = segment.end as usize;
+        let length = distance(
+            [points[a][0], points[a][1]],
+            [points[b][0], points[b][1]],
+        );
+        let seg_id = seg_idx as u32;
+        road_adj[a].push(RoadAdj {
+            to: segment.end,
+            segment: seg_id,
+            length,
+            entry_id: segment.entry_id,
+        });
+        road_adj[b].push(RoadAdj {
+            to: segment.start,
+            segment: seg_id,
+            length,
+            entry_id: segment.entry_id,
+        });
+    }
+    let road_vertices: Vec<u32> = road_adj
         .iter()
-        .any(|class| class.entry_id() == segment.entry_id)
+        .enumerate()
+        .filter(|(_, adj)| !adj.is_empty())
+        .map(|(slot, _)| slot as u32)
+        .collect();
+    let stub_entry_id = RoadClass::Stub.entry_id();
+    let mut stub_crossings = Vec::new();
+    for &slot in &road_vertices {
+        let arms = &road_adj[slot as usize];
+        if arms.len() != 3 || arms.iter().any(|adj| adj.entry_id != stub_entry_id) {
+            continue;
+        }
+        let origin = [points[slot as usize][0], points[slot as usize][1]];
+        let mut dirs = [[0.0_f32; 2]; 3];
+        let mut valid = true;
+        for (i, adj) in arms.iter().enumerate() {
+            let far = [points[adj.to as usize][0], points[adj.to as usize][1]];
+            match unit_direction(origin, far) {
+                Some(dir) => dirs[i] = dir,
+                None => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if !valid {
+            continue;
+        }
+        let pairs = [(0usize, 1usize, 2usize), (0, 2, 1), (1, 2, 0)];
+        let (i_a, i_b, stem_idx) = pairs
+            .into_iter()
+            .min_by(|(a1, b1, _), (a2, b2, _)| {
+                let d1 = dirs[*a1][0] * dirs[*b1][0] + dirs[*a1][1] * dirs[*b1][1];
+                let d2 = dirs[*a2][0] * dirs[*b2][0] + dirs[*a2][1] * dirs[*b2][1];
+                d1.total_cmp(&d2)
+            })
+            .expect("three arms always yield three pairs");
+        let highway_dot = dirs[i_a][0] * dirs[i_b][0] + dirs[i_a][1] * dirs[i_b][1];
+        if highway_dot > -0.5 {
+            continue;
+        }
+        stub_crossings.push(StubCrossing {
+            slot,
+            highway_arms: [dirs[i_a], dirs[i_b]],
+            highway_dot,
+            stem_end: arms[stem_idx].to,
+            stem_dir: dirs[stem_idx],
+        });
+    }
+    (road_adj, road_vertices, stub_crossings)
+}
+
+/// Whether `entry_id` is a piece of the regional highway that can lead to a city entry.
+fn is_highway_entry_id(entry_id: u32) -> bool {
+    entry_id == RoadClass::Highway.entry_id() || entry_id == RoadClass::Stub.entry_id()
+}
+
+/// Whether `entry_id` is a piece that leads from the highway into a city.
+fn is_entry_id(entry_id: u32) -> bool {
+    entry_id == RoadClass::Access.entry_id() || entry_id == RoadClass::CitySpur.entry_id()
 }
 
 /// Unit vector from `from` to `to`; `None` when they coincide.
@@ -2304,6 +2452,45 @@ mod tests {
         assert_eq!(entry_of(&[spur, stub, short], portal), None);
         let plain: (RoadClass, &[[f64; 2]]) = (Highway, &[[0.0, 0.0], [9000.0, 0.0]]);
         assert_eq!(entry_of(&[plain], [2400.0, 0.0]), None);
+
+        // Invalid city_half fails closed for highway_entry and highway_junction.
+        let valid_net = RoadNetwork::from_roads(
+            &[spur, stub, south]
+                .iter()
+                .map(|&(class, points)| RoadSpec {
+                    class,
+                    points: points.to_vec(),
+                    order: None,
+                    z_meters: None,
+                })
+                .collect::<Vec<_>>(),
+            -846.0,
+        )
+        .expect("network");
+        for bad in [[0.0, 2048.0], [-1.0, 2048.0], [f32::NAN, 2048.0]] {
+            assert_eq!(valid_net.highway_entry([0.0, 0.0], portal, bad), None);
+            assert_eq!(valid_net.highway_junction([0.0, 0.0], portal, bad), None);
+        }
+
+        // resolve_city_entry matches edge_marker + highway_entry in one trail walk.
+        let authored_portal = EdgeMarkerLocal {
+            position: [portal[0], portal[1], -846.0],
+            rotation: super::super::units::IDENTITY_ROTATION,
+        };
+        let resolved = valid_net
+            .resolve_city_entry([0.0, 0.0], portal, [2048.0, 2048.0], authored_portal)
+            .expect("resolved");
+        assert_eq!(
+            resolved.edge_marker,
+            valid_net
+                .edge_marker([0.0, 0.0], portal, [2048.0, 2048.0])
+                .expect("edge")
+        );
+        let entry = valid_net
+            .highway_entry([0.0, 0.0], portal, [2048.0, 2048.0])
+            .expect("entry");
+        assert_eq!(resolved.junction, entry.junction);
+        assert_eq!(resolved.portal, entry.portal);
     }
 
     /// Retail Confluence city-1027 has its portal outside the city box and a city spur that enters

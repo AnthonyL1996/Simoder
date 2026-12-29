@@ -353,12 +353,19 @@ pub fn plan_region_with_binding(
                 .map(|map| map.great_works.as_slice())
                 .unwrap_or(&[]);
             let connectivity = region.roads.as_ref().map(|roads| &roads.connectivity);
+            let route_unit_uids = regional_egb
+                .as_ref()
+                .map(|egb| {
+                    super::regional_egb::route_unit_uids_from_unit_table(&egb.region.unit_table)
+                })
+                .unwrap_or_default();
             let table = crate::schema4::build_trade_table(
                 spec,
                 &cities,
                 great_works,
                 &great_work_uids,
                 connectivity,
+                &route_unit_uids,
             )
             .map_err(|error| SynthesisError::TradeRoutes(error.to_string()))?;
             crate::schema4::encode_trade_routes(&table)

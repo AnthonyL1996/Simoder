@@ -60,9 +60,11 @@ use super::units::{
 };
 
 /// Shared-plot anchor unit id (`0x8C9C3F0F`).
-pub const SHARED_PLOT_ANCHOR_ID: u32 = 0x8C9C_3F0F;
+pub const SHARED_PLOT_ANCHOR_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_PLOT_ANCHOR_ID;
 /// Shared-plot route/region-centre controller unit id (`0x7C69400A`).
-pub const ROUTE_CONTROLLER_ID: u32 = 0x7C69_400A;
+pub const ROUTE_CONTROLLER_ID: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_ROUTE_CONTROLLER_ID;
 /// South plot-aux unit id (`0x752D7FDD`), at `anchor + (0, -4000, +800)`.
 pub const SOUTH_PLOT_AUX_ID: u32 = 0x752D_7FDD;
 /// North plot-aux unit id (`0x133D5E11`), at `anchor + (0, +4000, +800)`.
@@ -74,7 +76,8 @@ pub const JUNCTION_MARKER_ID: u32 = 0x363A_4DA9;
 /// Interchange marker unit id (`0x30360939`).
 pub const INTERCHANGE_MARKER_ID: u32 = 0x3036_0939;
 /// First ordered-pair trade family (`0x98222E38`); the family index is `trade_family ^ 1`.
-pub const PAIR_MARKER_FAMILY_BASE: u32 = 0x9822_2E38;
+pub const PAIR_MARKER_FAMILY_BASE: u32 =
+    simoder_formats::symbol_dictionary::REGION_UNIT_PAIR_MARKER_BASE;
 /// Pair approach marker 1 unit id (`0x788D6BB9`).
 pub const PAIR_APPROACH_1_ID: u32 = 0x788D_6BB9;
 /// Pair approach marker 2 unit id (`0x8C7E80A3`).
@@ -401,6 +404,11 @@ pub enum SharedPlotError {
 /// Returns `None` when `trade_family >= 8`.
 pub fn pair_marker_family(trade_family: u8) -> Option<u32> {
     (trade_family < 8).then(|| PAIR_MARKER_FAMILY_BASE + u32::from(trade_family ^ 1))
+}
+
+/// Whether `id` is a region Tier R2 pair marker (`0x98222E38..=0x98222E3F`, excluding unused `3D`).
+pub fn is_pair_marker_id(id: u32) -> bool {
+    simoder_formats::symbol_dictionary::is_pair_marker_unit_id(id)
 }
 
 /// Whether `value` is a finite 3-component vector.
@@ -878,7 +886,7 @@ fn pair_transform(
             source.y_meters + 0.1 * dy,
             pair_z,
         ],
-        [-uy, ux, 0.0, 0.0, 0.0, 1.0, ux, uy, 0.0],
+        pair_marker_rotation([ux, uy]),
     ))
 }
 

@@ -7,9 +7,10 @@
 //! freshly synthesized Schema 4 baseline:
 //!
 //! - **Safe additive changes**: missing trade-link units (`0x4109A3C8..CF`), missing `CityBox`
-//!   (`0xEAD38A03`), Great-Works proxies/links (`0x32324E80`, `0x8C214A11`), remote boat/air
-//!   proxies (`0xB9426ECA`, `0xC069767C`) and region pair markers (`0x98222E38..3F`) are appended via [`append_unit_records`] without touching
-//!   player roads, zones, buildings, or `EcoPathSet` bytes.
+//!   (`0xEAD38A03`), Great-Works proxies/links (`0x32324E80`, `0x8C214A11`), remote
+//!   road/rail/boat/air proxies (`0xA70FD2CA`, `0xA30B4F58`, `0xB9426ECA`, `0xC069767C`) and region
+//!   pair markers (`0x98222E38..3F`) are appended via [`simoder_formats::region_city_state::append_unit_records`]
+//!   without touching player roads, zones, buildings, or `EcoPathSet` bytes.
 //! - **Highway junction**: a saved city without a junction (`0xCDC29DB0`) stays without one. The
 //!   junction belongs with a road portal at a new place, and moving units in a played city is not
 //!   proven to load. Only a full reset or a new region gives such a city its junction.
@@ -41,6 +42,12 @@ use simoder_formats::region_city_state::{
     connected_slots, extract_raw_unit_records, load_region_upgrade_ledger, patch_deposit_maps,
     save_region_upgrade_ledger, state_map_sides, state_next_uid,
 };
+use simoder_formats::symbol_dictionary::{
+    REGION_UNIT_CITY_BOX_ID, REGION_UNIT_GREAT_WORK_LINK_ID, REGION_UNIT_GREAT_WORK_PROXY_ID,
+    REGION_UNIT_HIGHWAY_JUNCTION_ID, REGION_UNIT_PAIR_MARKER_IDS, REGION_UNIT_PLOT_ANCHOR_ID,
+    REGION_UNIT_PORTAL_IDS, REGION_UNIT_TRADE_LINK_IDS, is_pair_marker_unit_id as is_pair_marker,
+    is_trade_link_unit_id as is_trade_link,
+};
 use simoder_formats::{FormatError, reject_reparse_or_symlink, write_atomic};
 use thiserror::Error;
 
@@ -58,39 +65,38 @@ pub const REGION_UPGRADE_BACKUP_DIR: &str = ".simoder-backups";
 const SITE_UID_BIN_KEY: u32 = 0x29BF_E583;
 
 /// Unit property IDs that are safe to append additively into an existing city or region state.
-const ADDITIVE_UNIT_IDS: [u32; 19] = [
-    0x4109_A3C8, // trade link
-    0x4109_A3C9, // trade link
-    0x4109_A3CA, // trade link
-    0x4109_A3CB, // trade link
-    0x4109_A3CD, // primary trade partner hub
-    0x4109_A3CE, // trade link
-    0x4109_A3CF, // trade link
-    0xEAD3_8A03, // CityBox
-    0x3232_4E80, // Great-Works proxy
-    0x8C21_4A11, // Great-Works link
-    0xB942_6ECA, // Boat portal proxy
-    0xC069_767C, // Air portal proxy
-    0x9822_2E38, // Region Tier R2 pair marker (site_uid = 0)
-    0x9822_2E39, // Region Tier R2 pair marker
-    0x9822_2E3A, // Region Tier R2 pair marker
-    0x9822_2E3B, // Region Tier R2 pair marker
-    0x9822_2E3C, // Region Tier R2 pair marker
-    0x9822_2E3E, // Region Tier R2 pair marker
-    0x9822_2E3F, // Region Tier R2 pair marker
+const ADDITIVE_UNIT_IDS: [u32; 21] = [
+    REGION_UNIT_TRADE_LINK_IDS[0],
+    REGION_UNIT_TRADE_LINK_IDS[1],
+    REGION_UNIT_TRADE_LINK_IDS[2],
+    REGION_UNIT_TRADE_LINK_IDS[3],
+    REGION_UNIT_TRADE_LINK_IDS[4],
+    REGION_UNIT_TRADE_LINK_IDS[5],
+    REGION_UNIT_TRADE_LINK_IDS[6],
+    REGION_UNIT_CITY_BOX_ID,
+    REGION_UNIT_GREAT_WORK_PROXY_ID,
+    REGION_UNIT_GREAT_WORK_LINK_ID,
+    REGION_UNIT_PORTAL_IDS[0],
+    REGION_UNIT_PORTAL_IDS[1],
+    REGION_UNIT_PORTAL_IDS[2],
+    REGION_UNIT_PORTAL_IDS[3],
+    REGION_UNIT_PAIR_MARKER_IDS[0],
+    REGION_UNIT_PAIR_MARKER_IDS[1],
+    REGION_UNIT_PAIR_MARKER_IDS[2],
+    REGION_UNIT_PAIR_MARKER_IDS[3],
+    REGION_UNIT_PAIR_MARKER_IDS[4],
+    REGION_UNIT_PAIR_MARKER_IDS[5],
+    REGION_UNIT_PAIR_MARKER_IDS[6],
 ];
 
-/// Road-portal unit id; a synthesized city has exactly one.
-const ROAD_PORTAL_ID: u32 = 0xA70F_D2CA;
-
-/// Boat and air portal ids, used for a city's own portals and for the proxies of its trade links.
-const REMOTE_PORTAL_IDS: [u32; 2] = [0xB942_6ECA, 0xC069_767C];
+/// Highway-junction unit id (`0xCDC29DB0`); never appended to already-saved cities.
+const HIGHWAY_JUNCTION_ID: u32 = REGION_UNIT_HIGHWAY_JUNCTION_ID;
 
 /// Region plot-anchor id; an anchor's uid is its city's site uid.
-const PLOT_ANCHOR_ID: u32 = 0x8C9C_3F0F;
+const PLOT_ANCHOR_ID: u32 = REGION_UNIT_PLOT_ANCHOR_ID;
 
 /// Every unit id that connects to a city's portal hub or trade links: road, rail, boat and air.
-const PORTAL_IDS: [u32; 4] = [0xA70F_D2CA, 0xA30B_4F58, 0xB942_6ECA, 0xC069_767C];
+const PORTAL_IDS: [u32; 4] = REGION_UNIT_PORTAL_IDS;
 
 /// Classification of one planned change in a region upgrade dry-run preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,8 +270,9 @@ pub fn plan_region_upgrade(
     let mut safe_changes = Vec::new();
     let mut blocking_changes = Vec::new();
     let mut cities = Vec::new();
+    let mut keep_older_links = false;
+    let mut missing_junction_cities: Vec<(u32, String)> = Vec::new();
 
-    let keep_older_links = saved_links_clash(region_save_dir, baseline_city_states)?;
     for (&site_uid, (city_name, baseline_bytes)) in baseline_city_states {
         let base_layout = city_state_layout(baseline_bytes)?;
         let base_eco_side = base_layout.first_map_side.unwrap_or(0);
@@ -324,30 +331,29 @@ pub fn plan_region_upgrade(
             is_stale = true;
         }
 
-        let (mut missing_units, matched) = if blocking_reasons.is_empty() {
-            find_missing_additive_units(&saved_bytes, baseline_bytes)?
+        let (missing_units, matched) = if blocking_reasons.is_empty() {
+            let diff = find_missing_additive_units(&saved_bytes, baseline_bytes)?;
+            if !keep_older_links
+                && repeats_saved_trade_unit(&saved_bytes, baseline_bytes, &diff.missing)?
+            {
+                keep_older_links = true;
+            }
+            if site_uid != 0
+                && !extract_raw_unit_records(&saved_bytes)?
+                    .iter()
+                    .any(|unit| unit.id == HIGHWAY_JUNCTION_ID)
+                && extract_raw_unit_records(baseline_bytes)?
+                    .iter()
+                    .any(|unit| unit.id == HIGHWAY_JUNCTION_ID)
+            {
+                missing_junction_cities.push((site_uid, city_name.clone()));
+            }
+            (diff.missing, diff.slot_remap)
         } else {
             (Vec::new(), BTreeMap::new())
         };
         let is_fresh = site_uid != 0 && is_city_fresh(&saved_bytes, &matched);
-        if keep_older_links {
-            missing_units.retain(|(id, _)| {
-                !is_trade_link(*id) && !is_pair_marker(*id) && !REMOTE_PORTAL_IDS.contains(id)
-            });
-        }
         let missing_unit_ids: Vec<u32> = missing_units.iter().map(|(id, _)| *id).collect();
-        if !missing_unit_ids.is_empty() {
-            is_stale = true;
-            safe_changes.push(PlannedChange {
-                severity: ChangeSeverity::Safe,
-                city_uid: Some(site_uid),
-                kind: "append-missing-units".to_owned(),
-                summary: format!(
-                    "city '{city_name}' ({site_uid}): append {} missing link/proxy unit(s)",
-                    missing_unit_ids.len()
-                ),
-            });
-        }
 
         let deposit_maps_differ = if site_uid != 0 && blocking_reasons.is_empty() {
             diff_deposit_maps(&saved_bytes, baseline_bytes)?
@@ -383,6 +389,46 @@ pub fn plan_region_upgrade(
             deposit_maps_differ,
             blocking_reasons,
         });
+    }
+
+    if keep_older_links {
+        for city in &mut cities {
+            city.missing_unit_ids.retain(|id| {
+                !is_trade_link(*id) && !is_pair_marker(*id) && !PORTAL_IDS.contains(id)
+            });
+        }
+        safe_changes.push(PlannedChange {
+            severity: ChangeSeverity::Safe,
+            city_uid: None,
+            kind: "older-trade-links-kept".to_owned(),
+            summary: "older trade links clash with v4 XOR ids; existing links and pair markers are kept (full reset required to migrate links)".to_owned(),
+        });
+    }
+    for (site_uid, city_name) in missing_junction_cities {
+        safe_changes.push(PlannedChange {
+            severity: ChangeSeverity::Safe,
+            city_uid: Some(site_uid),
+            kind: "highway-junction-requires-full-reset".to_owned(),
+            summary: format!(
+                "city '{city_name}' ({site_uid}): missing highway junction (0xCDC29DB0); adding it to a saved city requires a full reset"
+            ),
+        });
+    }
+    for city in &cities {
+        if !city.missing_unit_ids.is_empty() {
+            is_stale = true;
+            safe_changes.push(PlannedChange {
+                severity: ChangeSeverity::Safe,
+                city_uid: Some(city.site_uid),
+                kind: "append-missing-units".to_owned(),
+                summary: format!(
+                    "city '{}' ({}): append {} missing link/proxy unit(s)",
+                    city.city_name,
+                    city.site_uid,
+                    city.missing_unit_ids.len()
+                ),
+            });
+        }
     }
 
     Ok(RegionUpgradePlan {
@@ -442,8 +488,9 @@ pub fn apply_region_upgrade(
         let apply_deposits = options
             .apply_deposit_masks
             .unwrap_or(city.default_apply_deposits);
-        let (mut missing_units, slot_remap) =
-            find_missing_additive_units(&saved_bytes, baseline_bytes)?;
+        let diff = find_missing_additive_units(&saved_bytes, baseline_bytes)?;
+        let mut missing_units = diff.missing;
+        let slot_remap = diff.slot_remap;
         // The plan may hold units back (older trade links), so apply only what it lists.
         missing_units.retain(|(id, _)| city.missing_unit_ids.contains(id));
         let mut working = saved_bytes;
@@ -457,7 +504,11 @@ pub fn apply_region_upgrade(
             appended_units_total += patched.appended_count;
             let back_links =
                 missing_back_links(baseline_bytes, &raw_records, &slot_remap, &patched.bytes)?;
-            working = append_unit_connections(&patched.bytes, &back_links)?;
+            working = if back_links.is_empty() {
+                patched.bytes
+            } else {
+                append_unit_connections(&patched.bytes, &back_links)?
+            };
             modified = true;
         }
 
@@ -498,11 +549,24 @@ pub fn apply_region_upgrade(
         patched_cities.push(site_uid);
     }
 
+    let incomplete_v4 = plan.safe_changes.iter().any(|change| {
+        matches!(
+            change.kind.as_str(),
+            "older-trade-links-kept" | "highway-junction-requires-full-reset"
+        )
+    });
+    let synthesis_version = if incomplete_v4 {
+        plan.ledger_synthesis_version
+            .unwrap_or(0)
+            .min(REGION_UPGRADE_SYNTHESIS_VERSION - 1)
+    } else {
+        REGION_UPGRADE_SYNTHESIS_VERSION
+    };
     let ledger = RegionUpgradeLedger {
         version: REGION_UPGRADE_LEDGER_VERSION,
         mod_id: plan.mod_id.clone(),
         region_name: plan.region_name.clone(),
-        synthesis_version: REGION_UPGRADE_SYNTHESIS_VERSION,
+        synthesis_version,
         source_digest: plan.current_source_digest.clone(),
         schema_contract: REGION_UPGRADE_SCHEMA_CONTRACT.to_owned(),
         updated_unix_ms: ts_ms,
@@ -607,14 +671,20 @@ pub fn apply_region_full_reset(
 ///   remote proxies must not collide with the local portal.
 type UnitMatchKey = (u32, Option<i32>, Option<[i32; 2]>);
 
-fn unit_match_key(raw: &[u8], id: u32, uids: &BTreeMap<u32, u32>) -> UnitMatchKey {
+/// Missing additive records and the `baseline_slot -> saved_slot` map for shared units.
+struct MissingAdditiveUnits {
+    missing: Vec<(u32, Vec<u8>)>,
+    slot_remap: BTreeMap<u32, u32>,
+}
+
+fn unit_match_key(raw: &[u8], id: u32, anchor_uids: &BTreeMap<u32, u32>) -> UnitMatchKey {
     if id == PLOT_ANCHOR_ID || is_pair_marker(id) {
         let city_uid = if id == PLOT_ANCHOR_ID {
             read_uid(raw)
         } else {
             connected_slots(raw)
                 .ok()
-                .and_then(|slots| uids.get(slots.first()?).copied())
+                .and_then(|slots| slots.iter().find_map(|slot| anchor_uids.get(slot).copied()))
         };
         if let Some(city_uid) = city_uid.and_then(|uid| i32::try_from(uid).ok()) {
             return (id, Some(city_uid), None);
@@ -639,87 +709,87 @@ fn extract_quantized_map_xy(raw: &[u8]) -> Option<[i32; 2]> {
     Some([(x * 1000.0).round() as i32, (y * 1000.0).round() as i32])
 }
 
+/// Map `slot -> uid` for plot-anchor (`0x8C9C3F0F`) records only.
+fn anchor_uids_by_slot(units: &[UnitRecordSlice]) -> BTreeMap<u32, u32> {
+    units
+        .iter()
+        .filter(|unit| unit.id == PLOT_ANCHOR_ID)
+        .map(|unit| (unit.slot, unit.uid))
+        .collect()
+}
+
 /// Find additive unit records present in `baseline` whose [`UnitMatchKey`] is absent in
 /// `saved`, and build a `baseline_slot -> saved_slot` remap table for shared records so appended
 /// units' `connections[]` point at the real target slots.
 fn find_missing_additive_units(
     saved: &[u8],
     baseline: &[u8],
-) -> Result<(Vec<(u32, Vec<u8>)>, BTreeMap<u32, u32>), CityStateError> {
+) -> Result<MissingAdditiveUnits, CityStateError> {
     let saved_units = extract_raw_unit_records(saved)?;
-    let uids_by_slot = |units: &[UnitRecordSlice]| -> BTreeMap<u32, u32> {
-        units.iter().map(|unit| (unit.slot, unit.uid)).collect()
-    };
-    let saved_uids = uids_by_slot(&saved_units);
+    let saved_anchors = anchor_uids_by_slot(&saved_units);
     let mut existing_by_key: BTreeMap<UnitMatchKey, u32> = BTreeMap::new();
+    let mut saved_ids_by_slot: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut saved_conns_by_slot: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for u in &saved_units {
-        existing_by_key.insert(unit_match_key(&u.raw, u.id, &saved_uids), u.slot);
+        existing_by_key.insert(unit_match_key(&u.raw, u.id, &saved_anchors), u.slot);
+        saved_ids_by_slot.insert(u.slot, u.id);
+        saved_conns_by_slot.insert(u.slot, connected_slots(&u.raw)?);
     }
 
     let baseline_units = extract_raw_unit_records(baseline)?;
-    let baseline_uids = uids_by_slot(&baseline_units);
+    let baseline_anchors = anchor_uids_by_slot(&baseline_units);
     let mut missing = Vec::new();
     let mut slot_remap = BTreeMap::new();
     for u in baseline_units {
-        let key = unit_match_key(&u.raw, u.id, &baseline_uids);
+        let key = unit_match_key(&u.raw, u.id, &baseline_anchors);
         if let Some(&saved_slot) = existing_by_key.get(&key) {
             slot_remap.insert(u.slot, saved_slot);
             continue;
         }
-        if u.id == ROAD_PORTAL_ID {
-            // An older baseline had the portal elsewhere on the road; it is still the same unit.
-            let mut portals = saved_units.iter().filter(|s| s.id == u.id);
-            if let (Some(portal), None) = (portals.next(), portals.next()) {
-                slot_remap.insert(u.slot, portal.slot);
-            }
-            continue;
-        }
         if ADDITIVE_UNIT_IDS.contains(&u.id) {
-            missing.push((u.id, u.raw));
+            missing.push((u.slot, u.id, u.raw));
         }
     }
-    // Portals and proxies belong to one trade link. When the save has that link, it has them too,
-    // perhaps at an older place, so only a missing link brings its proxies along.
+    // Portals belong to a trade link. If the save already has that link AND that link already
+    // connects to a portal of the same id (even at an older position), reuse that saved portal
+    // instead of duplicating it. If the saved link lacks that portal id (for example an existing
+    // Tier C2 link that only has boat/air), keep it so apply_region_upgrade appends and wires it.
+    // For a legacy save whose single road portal is disconnected from a missing link, keep that
+    // sole saved road portal rather than appending a second one.
     let mut kept = Vec::with_capacity(missing.len());
-    for (id, raw) in missing {
-        if REMOTE_PORTAL_IDS.contains(&id)
-            && connected_slots(&raw)?
+    for (baseline_slot, id, raw) in missing {
+        if PORTAL_IDS.contains(&id) {
+            let baseline_links = connected_slots(&raw)?;
+            let matched_saved_link = baseline_links
                 .iter()
-                .any(|slot| slot_remap.contains_key(slot))
-        {
-            continue;
+                .find_map(|slot| slot_remap.get(slot).copied());
+            if let Some(saved_link_slot) = matched_saved_link
+                && let Some(existing_portal_slot) = saved_conns_by_slot
+                    .get(&saved_link_slot)
+                    .and_then(|conns| {
+                        conns
+                            .iter()
+                            .copied()
+                            .find(|&conn_slot| saved_ids_by_slot.get(&conn_slot) == Some(&id))
+                    })
+            {
+                slot_remap.insert(baseline_slot, existing_portal_slot);
+                continue;
+            }
+            if matched_saved_link.is_none() && id == PORTAL_IDS[0] {
+                let mut portals = saved_units.iter().filter(|s| s.id == id);
+                if let (Some(portal), None) = (portals.next(), portals.next()) {
+                    slot_remap.insert(baseline_slot, portal.slot);
+                    continue;
+                }
+            }
         }
         kept.push((id, raw));
     }
-    Ok((kept, slot_remap))
-}
-
-/// Whether any saved state of the region holds trade links or pair markers that the baseline's
-/// missing ones would double. Unreadable states are skipped; the plan reports them as blocking.
-fn saved_links_clash(
-    region_save_dir: &Path,
-    baseline_city_states: &BTreeMap<u32, (String, Vec<u8>)>,
-) -> Result<bool, RegionUpgradeError> {
-    for (site_uid, (_, baseline)) in baseline_city_states {
-        let city_dir = region_save_dir.join(site_uid.to_string());
-        if !city_dir.is_dir() {
-            continue;
-        }
-        reject_reparse_or_symlink(&city_dir)?;
-        let Some(state_file) = newest_state_file(&city_dir)? else {
-            continue;
-        };
-        let state_path = city_dir.join(state_file);
-        reject_reparse_or_symlink(&state_path)?;
-        let Ok(saved) = read_gzip_state(&state_path) else {
-            continue;
-        };
-        let (missing, _) = find_missing_additive_units(&saved, baseline)?;
-        if repeats_saved_trade_unit(&saved, &missing)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(MissingAdditiveUnits {
+        missing: kept,
+        slot_remap,
+    })
 }
 
 /// Give appended records uids that `saved` does not use. A record whose uid is its own site uid
@@ -733,13 +803,18 @@ fn assign_free_uids(saved: &[u8], records: &mut [Vec<u8>]) -> Result<(), CitySta
     let mut next = state_next_uid(saved)?.max(1);
     for record in records {
         let uid = read_uid(record).ok_or(CityStateError::TruncatedState { offset: 8 })?;
-        if extract_site_uid_bin(record) == i32::try_from(uid).ok() && used.insert(uid) {
+        if extract_site_uid_bin(record).is_some_and(|site| i32::try_from(uid) == Ok(site))
+            && used.insert(uid)
+        {
             continue;
         }
         while !used.insert(next) {
-            next += 1;
+            next = next
+                .checked_add(1)
+                .ok_or(CityStateError::InvalidStateTable { offset: 8 })?;
         }
         record[8..12].copy_from_slice(&next.to_be_bytes());
+        next = next.saturating_add(1);
     }
     Ok(())
 }
@@ -774,33 +849,58 @@ fn missing_back_links(
     Ok(back_links)
 }
 
-/// Whether `id` is a city-side trade link (`0x4109A3C8..CF`).
-fn is_trade_link(id: u32) -> bool {
-    (0x4109_A3C8..=0x4109_A3CF).contains(&id)
-}
-
-/// Whether `id` is a region pair marker (`0x98222E38..3F`).
-fn is_pair_marker(id: u32) -> bool {
-    (0x9822_2E38..=0x9822_2E3F).contains(&id)
+/// Connected plot-anchor city uid of a pair-marker record, if any.
+fn pair_marker_anchor_uid(raw: &[u8], anchor_uids: &BTreeMap<u32, u32>) -> Option<u32> {
+    connected_slots(raw)
+        .ok()
+        .and_then(|slots| slots.iter().find_map(|slot| anchor_uids.get(slot).copied()))
 }
 
 /// Whether a missing trade unit would double one that `saved` already has: a link with the same id
-/// or the same target city, or a pair marker at the same place.
+/// or the same target city, or a pair marker at the same place / on the same anchor pair.
 fn repeats_saved_trade_unit(
     saved: &[u8],
+    baseline: &[u8],
     missing: &[(u32, Vec<u8>)],
 ) -> Result<bool, CityStateError> {
     let saved_units = extract_raw_unit_records(saved)?;
+    let baseline_units = extract_raw_unit_records(baseline)?;
+    let saved_anchors = anchor_uids_by_slot(&saved_units);
+    let baseline_anchors = anchor_uids_by_slot(&baseline_units);
+    let partner_anchor = |raw: &[u8],
+                          units: &[UnitRecordSlice],
+                          anchors: &BTreeMap<u32, u32>|
+     -> Option<(u32, u32)> {
+        let own = pair_marker_anchor_uid(raw, anchors)?;
+        let twin_slot = connected_slots(raw)
+            .ok()?
+            .into_iter()
+            .find(|slot| !anchors.contains_key(slot))?;
+        let twin = units.iter().find(|u| u.slot == twin_slot && is_pair_marker(u.id))?;
+        let other = pair_marker_anchor_uid(&twin.raw, anchors)?;
+        Some((own, other))
+    };
     Ok(missing.iter().any(|(id, raw)| {
+        let missing_site = extract_site_uid_bin(raw);
+        let missing_xy = extract_quantized_map_xy(raw);
+        let missing_pair = is_pair_marker(*id)
+            .then(|| partner_anchor(raw, &baseline_units, &baseline_anchors))
+            .flatten();
         saved_units.iter().any(|unit| {
             if is_trade_link(*id) {
                 is_trade_link(unit.id)
                     && (unit.id == *id
-                        || extract_site_uid_bin(&unit.raw) == extract_site_uid_bin(raw))
+                        || missing_site
+                            .is_some_and(|site| extract_site_uid_bin(&unit.raw) == Some(site)))
+            } else if is_pair_marker(*id) && is_pair_marker(unit.id) {
+                let xy_match = missing_xy
+                    .is_some_and(|xy| extract_quantized_map_xy(&unit.raw) == Some(xy));
+                let pair_match = missing_pair.is_some_and(|pair| {
+                    partner_anchor(&unit.raw, &saved_units, &saved_anchors) == Some(pair)
+                });
+                xy_match || pair_match
             } else {
-                is_pair_marker(*id)
-                    && is_pair_marker(unit.id)
-                    && extract_quantized_map_xy(&unit.raw) == extract_quantized_map_xy(raw)
+                false
             }
         })
     }))
