@@ -423,9 +423,10 @@ fn a_played_city_without_a_junction_keeps_its_deposit_maps() {
     let link = encode_unit_at(0, 0x4109_A3CD, 300, [0.5, 0.5], Some(1027), &[]);
     let built = encode_unit_at(1, 0x1234_5678, 301, [0.4, 0.4], None, &[]);
     let junction = encode_unit_at(1, 0xCDC2_9DB0, 301, [0.5, 1.0], None, &[]);
+    let marker = encode_unit_at(2, 0x22DD_0345, 302, [0.5, 0.9], None, &[]);
     let saved = build_state(64, 50, 1, &[link.clone(), built]);
     write_gz(&dir.path().join("1026").join("state_file_50_1000.egb"), &saved);
-    let baseline = build_state(64, 0, 9, &[link, junction]);
+    let baseline = build_state(64, 0, 9, &[link, junction, marker]);
     let baseline = BTreeMap::from([(1026, ("city".to_owned(), baseline))]);
     let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
         .expect("plan");

@@ -80,9 +80,6 @@ const ADDITIVE_UNIT_IDS: [u32; 19] = [
     0x9822_2E3F, // Region Tier R2 pair marker
 ];
 
-/// Highway-junction unit id; the upgrade never adds one.
-const HIGHWAY_JUNCTION_ID: u32 = 0xCDC2_9DB0;
-
 /// Road-portal unit id; a synthesized city has exactly one.
 const ROAD_PORTAL_ID: u32 = 0xA70F_D2CA;
 
@@ -327,13 +324,12 @@ pub fn plan_region_upgrade(
             is_stale = true;
         }
 
-        let mut missing_units = if blocking_reasons.is_empty() {
-            find_missing_additive_units(&saved_bytes, baseline_bytes)?.0
+        let (mut missing_units, matched) = if blocking_reasons.is_empty() {
+            find_missing_additive_units(&saved_bytes, baseline_bytes)?
         } else {
-            Vec::new()
+            (Vec::new(), BTreeMap::new())
         };
-        let is_fresh =
-            site_uid != 0 && is_city_fresh(&saved_bytes, baseline_bytes, missing_units.len());
+        let is_fresh = site_uid != 0 && is_city_fresh(&saved_bytes, &matched);
         if keep_older_links {
             missing_units.retain(|(id, _)| {
                 !is_trade_link(*id) && !is_pair_marker(*id) && !REMOTE_PORTAL_IDS.contains(id)
@@ -845,20 +841,13 @@ fn extract_site_uid_bin(raw: &[u8]) -> Option<i32> {
     None
 }
 
-/// Heuristic: treat a city as fresh if its tick counter is 0 or its unit set does not exceed the
-/// baseline, not counting the `missing` baseline units that the save lacks, nor a junction that the
-/// upgrade leaves out.
-fn is_city_fresh(saved: &[u8], baseline: &[u8], missing: usize) -> bool {
-    let saved_units = extract_raw_unit_records(saved).map(|v| v.len()).unwrap_or(0);
-    let has_junction =
-        |state: &[u8]| {
-            extract_raw_unit_records(state)
-                .is_ok_and(|units| units.iter().any(|unit| unit.id == HIGHWAY_JUNCTION_ID))
-        };
-    let left_out = usize::from(has_junction(baseline) && !has_junction(saved));
-    let base_units = extract_raw_unit_records(baseline).map(|v| v.len()).unwrap_or(0);
+/// Heuristic: treat a city as fresh if its tick counter is 0 or if every saved unit also exists in
+/// the baseline. `matched` maps baseline slots to the saved slots of the units they share.
+fn is_city_fresh(saved: &[u8], matched: &BTreeMap<u32, u32>) -> bool {
+    let saved_units = extract_raw_unit_records(saved).map_or(usize::MAX, |units| units.len());
+    let known: BTreeSet<u32> = matched.values().copied().collect();
     let saved_ticks = read_state_ticks(saved).unwrap_or(u32::MAX);
-    saved_ticks == 0 || saved_units + missing + left_out <= base_units
+    saved_ticks == 0 || saved_units <= known.len()
 }
 
 /// Read the saved tick counter (4 bytes right after the 16-byte environment+anchor block).
