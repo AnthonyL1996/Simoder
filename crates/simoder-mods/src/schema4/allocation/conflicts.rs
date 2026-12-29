@@ -123,6 +123,15 @@ pub enum ConflictKind {
         /// Claimant whose shared-plot site-uid set cannot be allocated.
         holder: String,
     },
+    /// A number that follows from a new map's id already belongs to another map.
+    MapId {
+        /// Text id of the refused map.
+        map_id: String,
+        /// Space of the number.
+        space: AllocationSpace,
+        /// The number.
+        value: u32,
+    },
 }
 
 impl ConflictKind {
@@ -139,6 +148,7 @@ impl ConflictKind {
             Self::CityUid { .. } => "city-uid",
             Self::UidRange { .. } => "uid-range",
             Self::SharedPlotUid { .. } => "shared-plot-uid",
+            Self::MapId { .. } => "map-id",
         }
     }
 }

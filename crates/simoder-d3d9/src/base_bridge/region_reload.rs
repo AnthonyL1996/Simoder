@@ -371,6 +371,7 @@ fn reload_schema4_region_profiles(
                 .as_ref()
                 .map_or(0, |map| map.great_works.len()),
             shared_plot: region.shared_plot.is_some(),
+            map_id: region.map_id.clone(),
         })
         .collect();
 

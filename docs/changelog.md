@@ -17,6 +17,13 @@ current build instructions.
 
 ## Unreleased — 0.4.1 (fix)
 
+### A map can have a text id that gives every PC the same numbers (`mapId`)
+
+Region slots, city uids, environments and Great Work uids were given out in install order, so two PCs
+could number the same city differently. With the optional `mapId` in `region.toml` they follow from
+that id and the city names. Maps without it, and maps that a PC already numbered, keep their numbers.
+See [region-mods.md](formats/region-mods.md#mapid). Covered by unit tests; not run in the game.
+
 ### Region-view city plots follow the real city footprint (Poznań 4/8 km)
 
 **Context.** After the claim-map plate fix, the Product Owner reported that in the 3D region view

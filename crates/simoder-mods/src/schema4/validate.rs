@@ -69,6 +69,9 @@ struct RawRegion {
     /// Optional authored region-map geometry.
     #[serde(default)]
     map: Option<RawMap>,
+    /// Optional text id from which the numbers of the map follow.
+    #[serde(default)]
+    map_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -330,6 +333,12 @@ pub(super) fn validate_region(
         work.site_uid =
             super::shared_plot_great_work_slot_uid(cities.len(), 0).unwrap_or(work.site_uid);
     }
+    validate_map_id(
+        &location,
+        raw.map_id.as_deref(),
+        &cities,
+        shared_plot.is_some(),
+    )?;
     Ok(RegionSource {
         name,
         width_meters: raw.width_meters,
@@ -342,6 +351,7 @@ pub(super) fn validate_region(
         roads,
         trade_routes,
         shared_plot,
+        map_id: raw.map_id,
         cities,
     })
 }
@@ -869,6 +879,36 @@ fn validate_name(location: &str, field: &str, name: &str) -> Result<(), Schema4E
         ));
     }
     Ok(())
+}
+
+/// Check `mapId`: an identifier, in a region without a shared-plot table (which fixes its own uids)
+/// and without a city that is named like the uid pin of a Great Work.
+fn validate_map_id(
+    location: &str,
+    map_id: Option<&str>,
+    cities: &[CitySource],
+    shared_plot: bool,
+) -> Result<(), Schema4Error> {
+    let Some(map_id) = map_id else {
+        return Ok(());
+    };
+    let problem = if !is_safe_identifier(map_id) {
+        "must be a non-empty identifier of [A-Za-z0-9._-]"
+    } else if shared_plot {
+        "can't be used together with shared-plot.toml"
+    } else if cities.iter().any(|city| {
+        city.name
+            .starts_with(super::allocation::GREAT_WORK_PIN_PREFIX)
+    }) {
+        "can't be used with a city name that starts with 'great-work.'"
+    } else {
+        return Ok(());
+    };
+    Err(Schema4Error::new(
+        RuleId::InvalidManifest,
+        format!("{location}:mapId"),
+        format!("mapId '{map_id}' {problem}"),
+    ))
 }
 
 fn validate_locale_key(location: &str, field: &str, value: &str) -> Result<(), Schema4Error> {

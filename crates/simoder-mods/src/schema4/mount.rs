@@ -323,6 +323,7 @@ fn prepare_loaded(mods: &[LoadedMod], state: &AllocationState) -> Schema4MountPl
                     .collect(),
                 great_work_count: region.map.as_ref().map_or(0, |map| map.great_works.len()),
                 shared_plot: region.shared_plot.is_some(),
+                map_id: region.map_id.clone(),
             });
         }
     }

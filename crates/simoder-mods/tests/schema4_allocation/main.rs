@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use simoder_mods::schema4::{
     AllocatedRegion, AllocationConflict, AllocationSpace, AllocationState, CityAllocationRequest,
-    ConflictKind, FIRST_CUSTOM_BOX_SLOT, FIRST_CUSTOM_REGION_SLOT, INTERNAL_UNIT_UID_BASE,
+    ConflictKind, FIRST_CUSTOM_BOX_SLOT, FIRST_CUSTOM_REGION_SLOT, INTERNAL_UNIT_UID_BASE, MAP_ID_ENVIRONMENT_BASE,
     INTERNAL_UNIT_UID_STRIDE, MAX_ALLOCATABLE_SITE_UID, MAX_CUSTOM_REGION_SLOT, MAX_SITE_UID,
     REGION_VIEW_BOX_UID_BASE, REGION_VIEW_BOX_UID_LIMIT, RETAIL_BOX_SLOT_FIRST,
     RETAIL_BOX_SLOT_LAST, RETAIL_REGION_NAMES, RETAIL_REGION_SLOT_COUNT, RegionAllocationRequest,
@@ -47,6 +47,7 @@ fn request_with_works(
             .collect(),
         great_work_count,
         shared_plot: false,
+        map_id: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn pinned_confluence_state() -> AllocationState {
 }
 
 mod allocation_great_works;
+mod allocation_map_id;
 mod allocation_low_uid;
 mod allocation_regions;
 mod allocation_shared_plot;

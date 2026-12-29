@@ -260,6 +260,7 @@ mod validate;
 pub use allocation::{
     AllocatedCity, AllocatedRegion, AllocationConflict, AllocationSpace, AllocationState,
     CityAllocationRequest, Claimant, ConflictKind, FIRST_CUSTOM_BOX_SLOT, FIRST_CUSTOM_REGION_SLOT,
+    MAP_ID_ENVIRONMENT_BASE, MAP_ID_REGION_SLOT_BASE, MAP_ID_UID_BASE,
     INTERNAL_UNIT_UID_BASE, INTERNAL_UNIT_UID_CITY_OFFSET, INTERNAL_UNIT_UID_STRIDE,
     MAX_ALLOCATABLE_SITE_UID, MAX_CUSTOM_REGION_SLOT, MAX_SITE_UID, REGION_UNIT_SLOT_UID_BASE,
     REGION_VIEW_BOX_UID_BASE, REGION_VIEW_BOX_UID_LIMIT, RETAIL_BOX_SLOT_FIRST,
@@ -661,6 +662,8 @@ pub struct RegionSource {
     /// the legacy region-unit path. When present, plan synthesis
     /// requires authored roads and replaces the region unit table with the shared-plot builder.
     pub shared_plot: Option<SharedPlotDeclaration>,
+    /// Text id from which every PC derives the same numbers for this map (`region.toml` `mapId`).
+    pub map_id: Option<String>,
     /// Validated cities in lexical folder order.
     pub cities: Vec<CitySource>,
 }

@@ -496,3 +496,21 @@ fn multi_region_great_work_uids_follow_allocation_and_never_collide_with_city_ui
         (REGION_VIEW_BOX_UID_BASE + 3).to_string()
     );
 }
+
+#[test]
+fn map_id_is_a_top_level_identifier() {
+    let with_id = |id: &str| {
+        let dir = great_works_mod("");
+        let path = dir.path().join(format!("regions/{REGION}/region.toml"));
+        let text = std::fs::read_to_string(&path).expect("region.toml");
+        std::fs::write(&path, format!("mapId = \"{id}\"\n{text}")).expect("region.toml");
+        dir
+    };
+    let region = only_region(with_id("poznan").path());
+    assert_eq!(region.map_id.as_deref(), Some("poznan"));
+    for id in ["", "a b", "a/b"] {
+        let (rule, location, _) = rejection_rule(&with_id(id));
+        assert_eq!(rule, RuleId::InvalidManifest);
+        assert!(location.ends_with("region.toml:mapId"), "{location}");
+    }
+}
