@@ -119,8 +119,9 @@ pub(super) fn map_id_conflict(
         loser: claimant.clone(),
         resolution: format!(
             "'{}' was not loaded: its id '{map_id}' gives {space} {value}, which '{holder}' \
-             already has on this PC. Nothing was changed. Two maps can't share an id; the maker of \
-             a map that isn't released yet can choose another one",
+             already has on this PC. Nothing was changed. Two maps can't share an id, and in \
+             rare cases two different ids give the same number; the maker of a map that isn't \
+             released yet can choose another id",
             claimant.region
         ),
     })
