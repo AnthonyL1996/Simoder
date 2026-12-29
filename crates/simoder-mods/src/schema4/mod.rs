@@ -437,7 +437,8 @@ pub use synthesis::{
 };
 pub use synthesis::{
     ConnectivityExpectation, ConnectivitySummary, EdgeMarkerLocal, EdgeMarkerSpec, EgbError,
-    INVALID_SLOT, JUNCTION_OUTSET_METERS, PATH_SET_VERSION, PathSet, PathSetError, PathSetPath, PathSetPointMeta,
+    HighwayEntry, INVALID_SLOT, JUNCTION_OUTSET_METERS, PATH_SET_VERSION, PORTAL_JUNCTION_METERS,
+    PORTAL_JUNCTION_MIN_METERS, PathSet, PathSetError, PathSetPath, PathSetPointMeta,
     PathSetRoute, PathSetSegment, PathSetTangentMode, RailSpec, RegionalEgbInput,
     RegionalEgbOutput, RegionalPortal, RoadNetwork, RoadNetworkError, RoadSegment2, RoadSpec,
     StateEgbTail, UnitError, UnitGraphInput, UnitOptions, UnitPlanError, UnitRecord, UnitTable,

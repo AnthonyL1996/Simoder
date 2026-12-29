@@ -1639,9 +1639,21 @@ rows; E covers 5 cities).
   holds two `0x98222E38 + (family ^ 1)` pair markers, one per direction, each connected to its own
   city anchor and to the other marker. A pair with an XOR of 8 or more gets no link. Retail regions
   of up to seven cities follow this table; larger retail regions do not always.
-- **Highway junction:** every city state with an authored road gets one `0xCDC29DB0` unit on its
-  entry road, 60 m outside the city border (nearer or on the border when the road ends sooner). The
-  zone tools stay locked in a city without one. Regions without `routes.toml` get none.
+- <a id="highway-junction-and-road-portal"></a>**Highway junction and road portal:** every city state
+  with an authored road gets one highway junction (`0xCDC29DB0`). The zone tools stay locked in a city
+  without one. Regions without `routes.toml` get none.
+  - *Road with an entry node* (exactly one `highway`/`stub` piece meets exactly one
+    `access`/`city-spur` piece, on or outside the city border): the junction stands on that node, and
+    the RoadPortal unit moves out along the highway, outside the city border: to the first crossing
+    (three `stub` pieces, two of them straight on) at 800 m or more by road. A highway without such a
+    crossing gets the unit on a highway piece about 900 m by road from the junction, never on a piece
+    that touches it. The authored or derived portal still decides the entry road, connectivity and
+    the edge marker. In 145 retail first states all 172 junctions stand on such a node, and all 484
+    border units are 812 m or more from it.
+  - *Any other road*, or a highway of less than 800 m beyond the node: the RoadPortal stays at the
+    portal and the junction stands on the entry road 60 m outside the city border (nearer or on the
+    border when the road ends sooner). No retail state does this. The zone tools open, but power and
+    water bought from another city may not arrive.
 - **Rail and waterways are additive only:** they require at least one `[[roads]]` entry and `[map]`;
   a rail/water-only transport network is rejected (`invalid-road-network`). They contribute paths
   only — no rail/boat/air portal units, no road connectivity, no trade rows, and their border-band

@@ -8,9 +8,11 @@
 //!
 //! - **Safe additive changes**: missing trade-link units (`0x4109A3C8..CF`), missing `CityBox`
 //!   (`0xEAD38A03`), Great-Works proxies/links (`0x32324E80`, `0x8C214A11`), remote boat/air
-//!   proxies (`0xB9426ECA`, `0xC069767C`), the highway junction (`0xCDC29DB0`) and region pair
-//!   markers (`0x98222E38..3F`) are appended via [`append_unit_records`] without touching
+//!   proxies (`0xB9426ECA`, `0xC069767C`) and region pair markers (`0x98222E38..3F`) are appended via [`append_unit_records`] without touching
 //!   player roads, zones, buildings, or `EcoPathSet` bytes.
+//! - **Highway junction**: a saved city without a junction (`0xCDC29DB0`) stays without one. The
+//!   junction belongs with a road portal at a new place, and moving units in a played city is not
+//!   proven to load. Only a full reset or a new region gives such a city its junction.
 //! - **Older trade links**: when a missing link would repeat the id or the target of a link that a
 //!   saved city already has, the whole region keeps its links: no city gets new ones and the region
 //!   gets no new pair markers. One city must not hold two links of one type or two links to one
@@ -56,7 +58,7 @@ pub const REGION_UPGRADE_BACKUP_DIR: &str = ".simoder-backups";
 const SITE_UID_BIN_KEY: u32 = 0x29BF_E583;
 
 /// Unit property IDs that are safe to append additively into an existing city or region state.
-const ADDITIVE_UNIT_IDS: [u32; 20] = [
+const ADDITIVE_UNIT_IDS: [u32; 19] = [
     0x4109_A3C8, // trade link
     0x4109_A3C9, // trade link
     0x4109_A3CA, // trade link
@@ -69,7 +71,6 @@ const ADDITIVE_UNIT_IDS: [u32; 20] = [
     0x8C21_4A11, // Great-Works link
     0xB942_6ECA, // Boat portal proxy
     0xC069_767C, // Air portal proxy
-    0xCDC2_9DB0, // Highway junction
     0x9822_2E38, // Region Tier R2 pair marker (site_uid = 0)
     0x9822_2E39, // Region Tier R2 pair marker
     0x9822_2E3A, // Region Tier R2 pair marker
@@ -79,8 +80,8 @@ const ADDITIVE_UNIT_IDS: [u32; 20] = [
     0x9822_2E3F, // Region Tier R2 pair marker
 ];
 
-/// Highway-junction unit id; a saved city that already has one never gets a second.
-const HIGHWAY_JUNCTION_ID: u32 = 0xCDC2_9DB0;
+/// Road-portal unit id; a synthesized city has exactly one.
+const ROAD_PORTAL_ID: u32 = 0xA70F_D2CA;
 
 /// Boat and air portal ids, used for a city's own portals and for the proxies of its trade links.
 const REMOTE_PORTAL_IDS: [u32; 2] = [0xB942_6ECA, 0xC069_767C];
@@ -666,7 +667,12 @@ fn find_missing_additive_units(
             slot_remap.insert(u.slot, saved_slot);
             continue;
         }
-        if u.id == HIGHWAY_JUNCTION_ID && saved_units.iter().any(|s| s.id == u.id) {
+        if u.id == ROAD_PORTAL_ID {
+            // An older baseline had the portal elsewhere on the road; it is still the same unit.
+            let mut portals = saved_units.iter().filter(|s| s.id == u.id);
+            if let (Some(portal), None) = (portals.next(), portals.next()) {
+                slot_remap.insert(u.slot, portal.slot);
+            }
             continue;
         }
         if ADDITIVE_UNIT_IDS.contains(&u.id) {

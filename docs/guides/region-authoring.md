@@ -746,6 +746,10 @@ Authoring tips and rules:
   rejects any `*.egb` with `disallowed-egb`). The marker **rotation** follows the exit-trail
   segment carrying the marker toward the city border (any road class), so a bent `access` exit
   turns the marker along its own exit heading; row 1 (`+Y`) is the outward tangent.
+- **Highway junction:** let a `city-spur` or `access` piece leave the highway outside the city border,
+  put the `[[portals]]` entry on that node, and have a crossing of three `stub` pieces 800 m or more
+  along the highway. Bought power and water have only been seen to arrive with this layout; see
+  [Highway junction and road portal](../formats/region-mods.md#highway-junction-and-road-portal).
 - **Disconnecting a city** (negative control): shorten/detach its spine inside the region rather
   than omitting roads — a detached spine component still gives the city a portal, but no path to
   other cities/Great Works; if its endpoints are not in the border band it also loses external

@@ -223,7 +223,7 @@ fn dimension_mismatch_blocks_non_destructive_upgrade_and_full_reset_requires_con
 }
 
 #[test]
-fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
+fn upgrade_keeps_older_trade_links_and_adds_no_junction() {
     let dir = tempdir().expect("tempdir");
     let state = |units: &[(u32, i32)]| {
         let raw: Vec<Vec<u8>> = units
@@ -267,8 +267,8 @@ fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
         missing,
         vec![
             (0, vec![]),
-            (1026, vec![0xCDC2_9DB0]),
-            (1027, vec![0xCDC2_9DB0]),
+            (1026, vec![]),
+            (1027, vec![]),
             (1028, vec![]),
         ]
     );
@@ -277,14 +277,14 @@ fn upgrade_keeps_older_trade_links_and_adds_one_junction() {
         apply_deposit_masks: Some(false),
     };
     let result = apply_region_upgrade(dir.path(), &plan, &baseline, &options).expect("apply");
-    assert_eq!(result.appended_units_total, 2);
+    assert_eq!(result.appended_units_total, 0);
     let ids = |site: u32| -> Vec<u32> {
         let bytes = read_gz(&dir.path().join(site.to_string()).join("state_file_50_1000.egb"));
         let units = state_unit_summaries(&bytes).expect("summaries");
         units.iter().map(|unit| unit.id).collect()
     };
     assert_eq!(ids(0), vec![0x8C9C_3F0F]);
-    assert_eq!(ids(1026), vec![0x4109_A3CD, 0x4109_A3CE, 0xCDC2_9DB0]);
+    assert_eq!(ids(1026), vec![0x4109_A3CD, 0x4109_A3CE]);
     assert_eq!(ids(1028), vec![0xCDC2_9DB0]);
 }
 
@@ -299,7 +299,12 @@ fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
         encode_unit_at(slot, 0x9822_2E3C, uid, at, None, connections)
     };
     let boat = |slot, uid, at, site| encode_unit_at(slot, 0xB942_6ECA, uid, at, Some(site), &[]);
-    let junction = |slot, uid| encode_unit_at(slot, 0xCDC2_9DB0, uid, [0.5, 1.0], None, &[]);
+    let road = |slot, uid, at, connections: &[u32]| {
+        encode_unit_at(slot, 0xA70F_D2CA, uid, at, None, connections)
+    };
+    let link = |slot, uid, connections: &[u32]| {
+        encode_unit_at(slot, 0x4109_A3CD, uid, [0.5, 0.5], Some(1027), connections)
+    };
     let built = |slot, uid| encode_unit_at(slot, 0x1234_5678, uid, [0.4, 0.4], None, &[]);
     // Play used the baseline's internal uids for its own units and rewrote the portal's site bin.
     let saved = [
@@ -312,7 +317,7 @@ fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
                 built(3, 301),
             ],
         ),
-        (1026, vec![boat(0, 299, left, 1027), built(1, 300)]),
+        (1026, vec![boat(0, 299, left, 1027), built(1, 300), road(2, 298, [0.5, 1.0], &[])]),
     ];
     let baseline = [
         (
@@ -324,7 +329,7 @@ fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
                 marker(3, 301, [0.74, 0.5], &[1, 2]),
             ],
         ),
-        (1026, vec![boat(0, 299, left, 0), junction(1, 300)]),
+        (1026, vec![boat(0, 299, left, 0), link(1, 300, &[2]), road(2, 301, [0.5, 1.4], &[1])]),
     ];
     let path = |site: u32| dir.path().join(site.to_string()).join("state_file_50_1000.egb");
     for (site, units) in &saved {
@@ -339,8 +344,8 @@ fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
     assert_eq!(plan.cities[0].missing_unit_ids, vec![0x9822_2E3C, 0x9822_2E3C]);
     assert_eq!(
         plan.cities[1].missing_unit_ids,
-        vec![0xCDC2_9DB0],
-        "the portal at the same place is not doubled"
+        vec![0x4109_A3CD],
+        "the portals are not doubled, not even the road portal that now stands elsewhere"
     );
     apply_region_upgrade(dir.path(), &plan, &baseline, &RegionUpgradeOptions::default())
         .expect("apply");
@@ -360,6 +365,9 @@ fn upgrade_of_a_played_save_keeps_uids_unique_and_links_anchors() {
         connections,
         vec![vec![4], vec![5], vec![], vec![], vec![0, 5], vec![1, 4]]
     );
+    let city = extract_raw_unit_records(&read_gz(&path(1026))).expect("units");
+    let slots = |index: usize| connected_slots(&city[index].raw).expect("connections");
+    assert_eq!((slots(2), slots(3)), (vec![3], vec![2]), "the link joins the saved road portal");
     let again = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
         .expect("second plan");
     assert!(!again.is_stale, "a second upgrade finds nothing to add");

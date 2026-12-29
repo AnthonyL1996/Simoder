@@ -106,7 +106,14 @@ pub const CITY_BOX_HALF_METERS: f32 = 4096.0;
 pub const EDGE_MARKER_INSET_METERS: f32 = 80.0;
 /// Highway-junction outset from the city box border (`60` m; retail junctions mostly stand
 /// 20 to 140 m outside the border, between the border and the portal).
+///
+/// Only used for a road without an entry node; see [`RoadNetwork::highway_entry`].
 pub const JUNCTION_OUTSET_METERS: f32 = 60.0;
+/// Shortest road distance between a highway junction and the city's road portal (metres). The
+/// smallest distance in the retail first states is 812 m.
+pub const PORTAL_JUNCTION_MIN_METERS: f32 = 800.0;
+/// Road distance between junction and road portal on a highway without a crossing (metres).
+pub const PORTAL_JUNCTION_METERS: f32 = 900.0;
 /// Region border band fraction (`0.96`; `RegionRoads` external band).
 pub const REGION_BORDER_BAND_FRACTION: f32 = 0.96;
 /// Maximum portal distance from a road segment accepted by the EGB graph (metres): `1.001` m.
@@ -183,6 +190,16 @@ pub struct EdgeMarkerLocal {
     /// Row-major 3x3 outward-tangent rotation: row 1 (`+Y`) points outward at the city border,
     /// row 0 (`+X`) is the right-hand perpendicular, `det = +1`.
     pub rotation: [f32; 9],
+}
+
+/// Highway junction and road portal of a city with an entry node; see
+/// [`RoadNetwork::highway_entry`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HighwayEntry {
+    /// Junction (`0xCDC29DB0`) on the entry node.
+    pub junction: EdgeMarkerLocal,
+    /// Road portal (`0xA70FD2CA`) on the highway beyond it.
+    pub portal: EdgeMarkerLocal,
 }
 
 /// Expected connectivity partition supplied by the authored region format
@@ -1129,7 +1146,185 @@ impl RoadNetwork {
         best.map(|(_, trail)| trail)
     }
 
-    /// Place the city's highway junction (`0xCDC29DB0`) on the entry road,
+    /// Place the city's highway junction (`0xCDC29DB0`) and road portal (`0xA70FD2CA`) as the
+    /// retail first states do.
+    ///
+    /// The junction stands on the entry node: the first vertex of the trail
+    /// [`Self::edge_marker`] follows where exactly one `highway`/`stub` piece meets exactly one
+    /// `access`/`city-spur` piece, on or outside the city box border. It faces along the entry
+    /// piece, into the city.
+    ///
+    /// The road portal stands outside the city box on the crossing nearest to the junction by
+    /// road, but at least [`PORTAL_JUNCTION_MIN_METERS`] away. A crossing is a vertex of exactly
+    /// three `stub` pieces, two of which run straight on; the portal faces along the one that
+    /// leads away from the city. On a highway without such a crossing the portal stands on a
+    /// highway piece about [`PORTAL_JUNCTION_METERS`] from the junction, never on a piece that
+    /// touches the junction, and faces away from it.
+    ///
+    /// Returns `None` when the road has no entry node or the highway beyond it is too short.
+    pub fn highway_entry(
+        &self,
+        origin: [f32; 2],
+        portal_region: [f32; 2],
+        city_half: [f32; 2],
+    ) -> Option<HighwayEntry> {
+        let local = |slot: u32| {
+            let point = self.points[slot as usize];
+            [point[0] - origin[0], point[1] - origin[1]]
+        };
+        let within_box = |p: [f32; 2]| p[0].abs() < city_half[0] && p[1].abs() < city_half[1];
+        let trail = self.portal_trail(origin, portal_region)?;
+        let (node, spur) = trail.iter().find_map(|&vertex| {
+            let slot = (0..self.points.len() as u32)
+                .find(|&slot| distance(local(slot), vertex) <= PORTAL_VERTEX_EPSILON_METERS)?;
+            let mut arms = self
+                .segments
+                .iter()
+                .filter(|segment| segment.start == slot || segment.end == slot);
+            let (first, second) = (arms.next()?, arms.next()?);
+            if arms.next().is_some() || within_box(vertex) {
+                return None;
+            }
+            let spur = match (is_highway_piece(first), is_highway_piece(second)) {
+                (true, false) if is_entry_piece(second) => second,
+                (false, true) if is_entry_piece(first) => first,
+                _ => return None,
+            };
+            Some((slot, spur))
+        })?;
+        let far = if spur.start == node { spur.end } else { spur.start };
+        let junction = EdgeMarkerLocal {
+            position: [local(node)[0], local(node)[1], self.points[node as usize][2]],
+            rotation: rotation_for_outward(unit_direction(local(node), local(far))?),
+        };
+
+        // Shortest road distance from the node over every road piece that does not enter a city or
+        // a Great Work.
+        let is_through = |segment: &NetworkSegment| {
+            !is_entry_piece(segment)
+                && segment.entry_id != RoadClass::GreatWorksAccess.entry_id()
+        };
+        let length = |segment: &NetworkSegment| distance(local(segment.start), local(segment.end));
+        let mut reached = vec![f32::INFINITY; self.points.len()];
+        let mut done = vec![false; self.points.len()];
+        reached[node as usize] = 0.0;
+        while let Some(current) = (0..reached.len())
+            .filter(|&slot| !done[slot] && reached[slot].is_finite())
+            .min_by(|&a, &b| reached[a].total_cmp(&reached[b]))
+        {
+            done[current] = true;
+            for segment in self.segments.iter().filter(|segment| is_through(segment)) {
+                let next = if segment.start as usize == current {
+                    segment.end as usize
+                } else if segment.end as usize == current {
+                    segment.start as usize
+                } else {
+                    continue;
+                };
+                reached[next] = reached[next].min(reached[current] + length(segment));
+            }
+        }
+        let outside_box = |p: [f32; 2]| p[0].abs() > city_half[0] || p[1].abs() > city_half[1];
+        let crossing = (0..self.points.len() as u32)
+            .filter(|&slot| {
+                let road = reached[slot as usize];
+                road.is_finite() && road >= PORTAL_JUNCTION_MIN_METERS && outside_box(local(slot))
+            })
+            .filter_map(|slot| Some((slot, self.crossing_direction(slot, origin)?)))
+            .min_by(|(a, _), (b, _)| reached[*a as usize].total_cmp(&reached[*b as usize]));
+        let (position, direction) = match crossing {
+            Some((slot, direction)) => {
+                let [x, y] = local(slot);
+                ([x, y, self.points[slot as usize][2]], direction)
+            }
+            None => self
+                .segments
+                .iter()
+                .filter(|segment| {
+                    is_portal_attachable_entry(segment.entry_id)
+                        && segment.start != node
+                        && segment.end != node
+                })
+                .filter_map(|segment| {
+                    // Walk the piece from the end that is nearer to the junction.
+                    let (near, far) =
+                        if reached[segment.start as usize] <= reached[segment.end as usize] {
+                            (segment.start, segment.end)
+                        } else {
+                            (segment.end, segment.start)
+                        };
+                    let start = reached[near as usize];
+                    if !start.is_finite() {
+                        return None;
+                    }
+                    let (from, to) = (local(near), local(far));
+                    let direction = unit_direction(from, to)?;
+                    let size = distance(from, to);
+                    // Stay clear of both ends: at most 100 m, or the middle of a short piece.
+                    let clear = size.min(200.0) / 2.0;
+                    let along = (PORTAL_JUNCTION_METERS - start).clamp(clear, size - clear);
+                    // The far end can be nearer over another road.
+                    let road = (start + along).min(reached[far as usize] + size - along);
+                    let ratio = along / size;
+                    let (from_z, to_z) =
+                        (self.points[near as usize][2], self.points[far as usize][2]);
+                    let position = [
+                        from[0] + ratio * (to[0] - from[0]),
+                        from[1] + ratio * (to[1] - from[1]),
+                        from_z + ratio * (to_z - from_z),
+                    ];
+                    (road >= PORTAL_JUNCTION_MIN_METERS
+                        && outside_box([position[0], position[1]]))
+                    .then_some(((road - PORTAL_JUNCTION_METERS).abs(), position, direction))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, position, direction)| (position, direction))?,
+        };
+        Some(HighwayEntry {
+            junction,
+            portal: EdgeMarkerLocal {
+                position,
+                rotation: rotation_for_outward(direction),
+            },
+        })
+    }
+
+    /// Direction of a road portal on the vertex `slot`, if that is a highway crossing: exactly
+    /// three `stub` pieces, two of which run straight on. Of those two the portal takes the one
+    /// that leads away from the city at `origin`.
+    fn crossing_direction(&self, slot: u32, origin: [f32; 2]) -> Option<[f32; 2]> {
+        const STRAIGHT_ON_DOT: f32 = -0.95;
+        let point = |slot: u32| {
+            let point = self.points[slot as usize];
+            [point[0] - origin[0], point[1] - origin[1]]
+        };
+        let mut arms = Vec::new();
+        for segment in &self.segments {
+            let far = if segment.start == slot {
+                segment.end
+            } else if segment.end == slot {
+                segment.start
+            } else {
+                continue;
+            };
+            if segment.entry_id != RoadClass::Stub.entry_id() {
+                return None;
+            }
+            arms.push(unit_direction(point(slot), point(far))?);
+        }
+        let &[a, b, c] = arms.as_slice() else {
+            return None;
+        };
+        let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
+        let (first, second) = [(a, b), (a, c), (b, c)]
+            .into_iter()
+            .find(|&(first, second)| dot(first, second) < STRAIGHT_ON_DOT)?;
+        let outward = |arm: [f32; 2]| dot(arm, point(slot));
+        Some(if outward(first) >= outward(second) { first } else { second })
+    }
+
+    /// Place the highway junction of a city whose road has no entry node (see
+    /// [`Self::highway_entry`]): on the entry road,
     /// [`JUNCTION_OUTSET_METERS`] outside the city box border, facing into the city.
     ///
     /// The road is the trail [`Self::edge_marker`] follows. For a portal outside the box the
@@ -1822,6 +2017,27 @@ fn edge_marker_outward_direction(
     Some(([dx / length, dy / length], index))
 }
 
+/// Whether `segment` is a piece of the regional highway that can lead to a city entry.
+fn is_highway_piece(segment: &NetworkSegment) -> bool {
+    [RoadClass::Highway, RoadClass::Stub]
+        .iter()
+        .any(|class| class.entry_id() == segment.entry_id)
+}
+
+/// Whether `segment` is a piece that leads from the highway into a city.
+fn is_entry_piece(segment: &NetworkSegment) -> bool {
+    [RoadClass::Access, RoadClass::CitySpur]
+        .iter()
+        .any(|class| class.entry_id() == segment.entry_id)
+}
+
+/// Unit vector from `from` to `to`; `None` when they coincide.
+fn unit_direction(from: [f32; 2], to: [f32; 2]) -> Option<[f32; 2]> {
+    let length = distance(from, to);
+    (length > PORTAL_VERTEX_EPSILON_METERS)
+        .then(|| [(to[0] - from[0]) / length, (to[1] - from[1]) / length])
+}
+
 /// Proper rotation matrix whose row 1 (`+Y`) is `outward` and row 0 (`+X`) is its right-hand
 /// perpendicular: `[oy, -ox, 0, ox, oy, 0, 0, 0, 1]` (`det = +1`).
 fn rotation_for_outward(outward: [f32; 2]) -> [f32; 9] {
@@ -1991,6 +2207,78 @@ mod tests {
         ];
         let (position, _) = junction_on(&loop_road, [2000.0, 0.0]);
         near(position, [4116.0, 10.0]);
+    }
+
+    /// Highway entry of a 4 km city whose roads are `(class, points)`.
+    fn entry_of(specs: &[(RoadClass, &[[f64; 2]])], portal: [f32; 2]) -> Option<HighwayEntry> {
+        let specs: Vec<RoadSpec> = specs
+            .iter()
+            .map(|&(class, points)| RoadSpec {
+                class,
+                points: points.to_vec(),
+                order: None,
+                z_meters: None,
+            })
+            .collect();
+        RoadNetwork::from_roads(&specs, -846.0)
+            .expect("network")
+            .highway_entry([0.0, 0.0], portal, [2048.0, 2048.0])
+    }
+
+    #[test]
+    fn highway_entry_stands_on_the_node_and_moves_the_portal_out() {
+        use RoadClass::{Access, CitySpur, Highway, Stub};
+        let spur: (RoadClass, &[[f64; 2]]) = (CitySpur, &[[2400.0, 0.0], [1800.0, 0.0]]);
+        let stub: (RoadClass, &[[f64; 2]]) = (Stub, &[[2528.0, 0.0], [2400.0, 0.0]]);
+        let portal = [2400.0, 0.0];
+        let at = |unit: EdgeMarkerLocal| [unit.position[0], unit.position[1]];
+        let row = |unit: EdgeMarkerLocal| [unit.rotation[3], unit.rotation[4]];
+        let near = |got: [f32; 2], want: [f32; 2]| {
+            assert!(distance(got, want) < 0.01, "{got:?} is not {want:?}");
+        };
+
+        // A crossing of three stubs on a highway to the south, `y` metres along it. The portal
+        // faces along the straight arm that leads away from the city.
+        let south: (RoadClass, &[[f64; 2]]) = (Highway, &[[2528.0, 0.0], [2528.0, -9000.0]]);
+        let with_crossing = |y: f64| {
+            let highway = [[2528.0, 0.0], [2528.0, 128.0 - y]];
+            let stem = [[2528.0, 128.0 - y], [2528.0, -y]];
+            let arms = [[2400.0, -y], [2528.0, -y], [2656.0, -y]];
+            let onward = [[2656.0, -y], [9000.0, -y]];
+            entry_of(
+                &[spur, stub, (Highway, &highway), (Stub, &stem), (Stub, &arms), (Highway, &onward)],
+                portal,
+            )
+            .expect("entry")
+        };
+        let entry = with_crossing(4000.0);
+        near(at(entry.junction), [2400.0, 0.0]);
+        near(row(entry.junction), [-1.0, 0.0]);
+        near(at(entry.portal), [2528.0, -4000.0]);
+        near(row(entry.portal), [1.0, 0.0]);
+        // At 128 + 600 m the crossing is too near: a point on the highway beyond it.
+        let entry = with_crossing(600.0);
+        near(at(entry.portal), [2756.0, -600.0]);
+        near(row(entry.portal), [1.0, 0.0]);
+
+        // No crossing: a point on the highway, 900 m by road from the node.
+        let entry = entry_of(&[spur, stub, south], portal).expect("entry");
+        near(at(entry.portal), [2528.0, -772.0]);
+        near(row(entry.portal), [0.0, -1.0]);
+
+        // The highway itself meets an access piece: the portal leaves the first long piece, and
+        // does not stand on that piece's end either.
+        let access: (RoadClass, &[[f64; 2]]) = (Access, &[[2400.0, 0.0], [1800.0, 0.0]]);
+        let straight: (RoadClass, &[[f64; 2]]) =
+            (Highway, &[[2400.0, 0.0], [3400.0, 0.0], [9000.0, 0.0]]);
+        let entry = entry_of(&[access, straight], portal).expect("entry");
+        near(at(entry.portal), [3500.0, 0.0]);
+
+        // Too short a highway, or no entry piece at all.
+        let short: (RoadClass, &[[f64; 2]]) = (Highway, &[[2528.0, 0.0], [2528.0, 600.0]]);
+        assert_eq!(entry_of(&[spur, stub, short], portal), None);
+        let plain: (RoadClass, &[[f64; 2]]) = (Highway, &[[0.0, 0.0], [9000.0, 0.0]]);
+        assert_eq!(entry_of(&[plain], [2400.0, 0.0]), None);
     }
 
     /// Retail Confluence city-1027 has its portal outside the city box and a city spur that enters

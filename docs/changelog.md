@@ -26,14 +26,19 @@ one city could hold the same id twice, and the region state had no pair markers 
 
 **Fix.**
 
-- Every city state with authored roads gets one junction on its entry road, 60 m outside the city
-  border, or nearer when the road ends sooner (`RoadNetwork::highway_junction`). Synthesis fails
+- Every city state with authored roads gets one junction. Where a city spur or access piece leaves
+  the highway, it stands on that node, and the road portal moves out to the first crossing at 800 m or more
+  (`RoadNetwork::highway_entry`), as in the retail first states. With the two units close together,
+  bought power and water did not reach a new city. A road without such a node gets the junction 60 m
+  outside the city border, or nearer when the road ends sooner, and keeps its portal
+  (`RoadNetwork::highway_junction`); bought power and water may not arrive there. Synthesis fails
   with `MissingHighwayJunction` if there is no place for it.
 - Link id, region pair marker and trade-table round now all follow the XOR of the two binding
   indices (`trade_pair_family`), and every road-connected pair gets its two pair markers. The
   portal hub leads to the `CD` neighbour, or to the first connected city.
 - A region anchor lists only its own pair markers, after its plot auxiliaries.
-- The region upgrade adds the junction to saved cities that lack one. If a link in any saved city
+- The region upgrade leaves the junction and the road portal of saved cities alone; a full reset or a
+  new region brings them. If a link in any saved city
   clashes with the new ids, the whole region keeps its links and gets no new links or pair
   markers. A full reset gives such a region the new links. Without one, a city that is first
   founded later in such a region starts with the new ids while its neighbours keep the old ones.
@@ -42,8 +47,10 @@ one city could hold the same id twice, and the region state had no pair markers 
   their site bin, and it adds the connections from saved units to the new ones.
 
 **Verification.** The `simoder-mods` and `simoder-formats` tests pass, including four that failed
-before this change. The junction, and the marker layout for one city pair, were tried in the live
-game by patching the states outside Simoder. **Not yet proven live:** states made by this code,
+before this change. The junction and road-portal places, and the marker layout for one city pair,
+were tried in the live game by patching the states outside Simoder: in one new city, 243 of 249
+buildings got bought power and 243 bought water. The game's carriers needed up to 55 ticks there. A
+patched copy of an existing city did not load, for an unknown reason. **Not yet proven live:** states made by this code, a highway without a crossing,
 regions with every pair linked, and an upgraded save. The `REGION_A_FULL`, `CITY_A_FULL_0` and
 `CITY_B_FULL_0` SHA-256 pins in `schema4_egb_state` only run with installed game data and must be
 refreshed there.

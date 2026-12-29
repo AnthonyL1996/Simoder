@@ -32,7 +32,9 @@
 //!    `RegionConnectivity` (missing explicit junction vertices, portal off road, external mismatch).
 //! 3. Per synthesized city, [`RoadNetwork::portal_rotation`], [`RoadNetwork::portal_elevation`]
 //!    and [`RoadNetwork::edge_marker`] produce the portal/marker transforms and their path-resolved
-//!    `z`; the marker box is the city's own half extent
+//!    `z`. [`RoadNetwork::highway_entry`] then puts the highway junction on the city's entry node
+//!    and moves the portal unit out along the highway; a road without such a node keeps the
+//!    portal and gets [`RoadNetwork::highway_junction`]. The marker box is the city's own half extent
 //!    ([`RegionCityPlacement::box_half_meters`], e.g. `[2048, 2048]` for a 4 km city and
 //!    `[4096, 4096]` for an 8 km city), so a portal road ending at the city's own border always
 //!    yields a marker. A city whose portal road never reaches its box border is a fail-closed
@@ -65,8 +67,8 @@ use crate::schema4::{
 use super::pathset::PathSetError;
 use super::region_units::{SharedPlotDescriptor, SharedPlotError, shared_plot_region_unit_table};
 use super::road_network::{
-    ConnectivityExpectation, EDGE_MARKER_INSET_METERS, ROAD_PORTAL_ID, RailSpec, RoadNetwork,
-    RoadNetworkError, RoadSpec, WaterwaySpec,
+    ConnectivityExpectation, EDGE_MARKER_INSET_METERS, EdgeMarkerLocal, ROAD_PORTAL_ID, RailSpec,
+    RoadNetwork, RoadNetworkError, RoadSpec, WaterwaySpec,
 };
 use super::state::StateError;
 use super::state_tail::{HIGHWAY_ENTRY_ID, encode_highway_path_set};
@@ -581,9 +583,24 @@ fn build_regional_egb_inner(
             .edge_marker(origin, portal_region, city.box_half_meters)
             .ok_or(EgbError::MissingEdgeMarker { city: city_index })?;
         let edge_markers = [marker];
-        let highway_junction = network
-            .highway_junction(origin, portal_region, city.box_half_meters)
-            .ok_or(EgbError::MissingHighwayJunction { city: city_index })?;
+        // The edge marker follows the authored portal; the units below may move the portal unit.
+        let (highway_junction, portal) =
+            match network.highway_entry(origin, portal_region, city.box_half_meters) {
+                Some(entry) => (entry.junction, entry.portal),
+                None => {
+                    let junction = network
+                        .highway_junction(origin, portal_region, city.box_half_meters)
+                        .ok_or(EgbError::MissingHighwayJunction { city: city_index })?;
+                    let position = [portal_local[0], portal_local[1], portal_elevation];
+                    (
+                        junction,
+                        EdgeMarkerLocal {
+                            position,
+                            rotation: portal_rotation,
+                        },
+                    )
+                }
+            };
         let rail_portal = network.rail_portal_placement(origin, city.box_half_meters);
         let interchange_markers = network.interchange_marker_placements(origin, city.box_half_meters);
         let mut units = city_unit_table(&CityUnitInputs {
@@ -592,8 +609,8 @@ fn build_regional_egb_inner(
             great_works: &great_works,
             graph,
             road_elevation: input.road_elevation,
-            portal_position: [portal_local[0], portal_local[1], portal_elevation],
-            portal_rotation,
+            portal_position: portal.position,
+            portal_rotation: portal.rotation,
             rail_portal,
             interchange_markers: &interchange_markers,
             edge_markers: &edge_markers,

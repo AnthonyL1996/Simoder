@@ -965,10 +965,13 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         trading.id = link_id;
     }
     trading.set_site_uid(partner_uid)?;
-    let near_portal = (portal_position[0] - TRADING_LOCAL_DONOR[0])
-        .hypot(portal_position[1] - TRADING_LOCAL_DONOR[1])
-        <= TRADING_CONFLICT_RADIUS;
-    let trading_xy = if near_portal {
+    let near_hub = |position: [f32; 3]| {
+        (position[0] - TRADING_LOCAL_DONOR[0]).hypot(position[1] - TRADING_LOCAL_DONOR[1])
+            <= TRADING_CONFLICT_RADIUS
+    };
+    let trading_xy = if near_hub(portal_position)
+        || highway_junction.is_some_and(|junction| near_hub(junction.position))
+    {
         TRADING_LOCAL_OFFSET
     } else {
         TRADING_LOCAL_DONOR

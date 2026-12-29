@@ -678,6 +678,39 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     assert_eq!(junction.rotation, IDENTITY_ROTATION);
     let city_path = decode_pathset(&city_tail.path_set).unwrap();
     assert_eq!(city_path.points, region_path.points);
+
+    // The same city behind a stub and a city spur: the junction takes the node where they meet and
+    // the road portal moves out along the highway. The edge marker stays 80 m inside the border.
+    let mut entry = four_km;
+    let road = |class, points: &[[f64; 2]]| RoadSpec {
+        class,
+        points: points.to_vec(),
+        order: None,
+        z_meters: None,
+    };
+    entry.roads = vec![
+        road(RoadClass::CitySpur, &[[0.0, 0.0], [0.0, -2400.0]]),
+        road(RoadClass::Stub, &[[0.0, -2400.0], [0.0, -2528.0]]),
+        road(
+            RoadClass::Highway,
+            &[[-9000.0, -2528.0], [0.0, -2528.0]],
+        ),
+    ];
+    entry.portals[0].y_meters = -2400.0;
+    let output = build_regional_egb(&entry).expect("city behind an entry node builds EGB");
+    let city_tail = output.cities[0].as_ref().expect("synthesized city tail");
+    let units = UnitTable::parse(&city_tail.unit_table).unwrap().units;
+    let only = |id: u32| {
+        let mut found = units.iter().filter(|unit| unit.id == id);
+        let unit = found.next().expect("unit");
+        assert!(found.next().is_none(), "one {id:08X}");
+        unit
+    };
+    assert_eq!(only(0xCDC2_9DB0).position, [0.0, -2400.0, Z]);
+    assert_eq!(only(0xCDC2_9DB0).rotation, IDENTITY_ROTATION);
+    assert_eq!(only(0xA70F_D2CA).position, [-772.0, -2528.0, Z]);
+    assert_eq!(only(0xA70F_D2CA).rotation[3..6], [-1.0, 0.0, 0.0]);
+    assert_eq!(only(0x22DD_0345).position, [0.0, -1968.0, Z]);
 }
 
 #[test]
