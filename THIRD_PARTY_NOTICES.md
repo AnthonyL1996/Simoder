@@ -302,8 +302,8 @@ versions are pinned in `Cargo.lock`:
 | shlex | 1.3.0 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/shlex/1.3.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/shlex/2.0.1 |
 | version_check | 0.9.5 | MIT/Apache-2.0 | MIT | https://crates.io/crates/version_check/0.9.5 |
-| winresource | 0.1.34 | MIT | MIT | https://crates.io/crates/winresource/0.1.34 |
 | which | 8.0.6 | MIT | MIT | https://crates.io/crates/which/8.0.6 |
+| winresource | 0.1.34 | MIT | MIT | https://crates.io/crates/winresource/0.1.34 |
 
 - **Luau 0.748** is compiled into the DLL from `luau0-src 0.24.1+luau748` (MIT). Copyright
   (c) 2022-2025 Aleksandr Orlenko (luau-src crate), (c) 2019-2024 Roblox Corporation and
@@ -572,6 +572,7 @@ versions are pinned in `Cargo.lock`:
 - **windows-sys 0.61.2** — Copyright (c) Microsoft Corporation.
 - **windows-threading 0.2.1** — Copyright (c) Microsoft Corporation.
 - **windows-version 0.1.7** — Copyright (c) Microsoft Corporation.
+- **winresource 0.1.34** — Copyright 2016 Max Resch
 - **winnow 0.5.40** — license declared in Cargo metadata (MIT); copyright/notice retained at https://github.com/winnow-rs/winnow
 - **writeable 0.6.4** — Copyright © 2020-2024 Unicode, Inc.
 - **wry 0.57.4** — Copyright (c) 2020-2023 Ngo Iok Ui & Tauri Programme within The Commons Conservancy

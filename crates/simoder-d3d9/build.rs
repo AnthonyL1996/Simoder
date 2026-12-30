@@ -38,7 +38,9 @@ fn main() {
             build.define("SIMODER_ALIAS_SELFTEST", None);
         }
         build.compile("simoder_d3d9_frame");
-        embed_version_info().expect("version information needs rc.exe of the Windows SDK");
+        embed_version_info().expect(
+            "version information needs a resource compiler (rc.exe of the Windows SDK, windres or llvm-rc)",
+        );
     }
 }
 
