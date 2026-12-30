@@ -451,8 +451,8 @@ fn a_synthesis_contract_change_publishes_into_a_new_directory() {
 }
 
 #[test]
-fn synthesizer_revision_v18_covers_highway_junction_and_trade_pairs() {
-    assert_eq!(SYNTHESIZER_REVISION, "schema4-synthesis-v18");
+fn synthesizer_revision_v19_covers_one_great_work_per_city() {
+    assert_eq!(SYNTHESIZER_REVISION, "schema4-synthesis-v19");
     let root = tempfile::tempdir().expect("temp dir");
     let mounted = mount_one(root.path(), "simoder.revision");
     assert_eq!(mounted.cache_key.synthesizer_revision, SYNTHESIZER_REVISION);

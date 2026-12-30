@@ -152,7 +152,11 @@ use super::{RESOURCE_DICTIONARY_VERSION, SynthesisError, SynthesisPlan};
 /// trade-link ids on the XOR of the binding indices, emits region pair markers for every
 /// road-connected city pair, and binds `08068AEE` pairwise rows to those real pair-marker unit
 /// UIDs.
-pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v18";
+///
+/// `v19` links each city to its one nearest Great Work instead of every road-connected one: city
+/// states hold one `0x8C214A11`, the region state one `0xDA9FC2BA` per linked city, and the
+/// `DDDD`/`EEEE` rows of `08068AEE` follow.
+pub const SYNTHESIZER_REVISION: &str = "schema4-synthesis-v19";
 
 /// Cache layout version for the derived path under
 /// `mods/cache/regions/<mod-id>/<cache-key-digest>/` and the receipt schema.

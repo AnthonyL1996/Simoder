@@ -17,6 +17,30 @@ current build instructions.
 
 ## Unreleased — 0.4.1 (fix)
 
+### One Great Work per city
+
+**Problem.** On a map with several Great Works sites and one road network, sites can't be opened in the
+region view. Every city got a link (`0x8C214A11`) to every road-connected site, while the region view opens
+the panel only for the first linked one. The support units (`0xDA9FC2BA`) existed for the first two
+cities of a road component only.
+
+**Fix.** As in the original regions, a city is linked to one site at most: the nearest one along the roads,
+or the one that `[[trade.greatWorkLinks]]` names. The city has one link, the region state has one support
+unit per linked city, and the `DDDD` rows of `08068AEE` follow. A site that is not the nearest one to any
+city has no city and can't be opened; see *Great Work of a city* in [region-mods.md](formats/region-mods.md).
+The uids of the plot and pair-marker units do not change.
+
+**Saved regions.** The region upgrade leaves the links of saved cities alone, because removing units from
+a played city is not proven to load. It reports `great-works-links-require-full-reset` for them; a full reset or a new
+region brings the new links.
+
+**Verification.** `simoder-mods` and `simoder-formats` tests pass. The link count was compared with the
+original regions. **Not yet proven live.** The SHA-256 pins in `schema4_egb_state` that need installed game data
+may have to be refreshed there.
+
+**Cache.** `SYNTHESIZER_REVISION` bumps `schema4-synthesis-v18` → `v19`, and
+`REGION_UPGRADE_SYNTHESIS_VERSION` 4 → 5.
+
 ### Highway junction and trade links for every connected city pair
 
 **Problem.** In road-authored regions the zone tools stayed locked after the player joined the

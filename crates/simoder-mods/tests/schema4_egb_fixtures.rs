@@ -11,8 +11,8 @@ use common::egb_assert::*;
 use common::egb_fixtures::*;
 use simoder_mods::schema4::{
     CITY_UNIT_MAP_HALF, IDENTITY_ROTATION, JUNCTION_OUTSET_METERS, REGION_UNIT_MAP_HALF,
-    ROAD_PORTAL_ID, SCHEMATIC_UNIT_Z, UNIT_FLAG_SCALE, UnitOptions, UnitRecord, UnitTable, build_regional_egb, decode_pathset,
-    sha256_hex,
+    ROAD_PORTAL_ID, SCHEMATIC_UNIT_Z, UNIT_FLAG_SCALE, UnitOptions, UnitRecord, UnitTable,
+    build_regional_egb, decode_pathset, sha256_hex,
 };
 
 const REGION_PATH_SHA_A: &str = "297db926be7e8af40054277a1b0073d5a9e80d3e6da532973488308531be43c6";
@@ -293,10 +293,10 @@ fn fixture_a_region_units_minimal_and_full() {
         vec![
             vec![12, 13],
             vec![14, 15],
-            vec![6, 7, 8, 16, 17],
-            vec![6, 7, 8, 18, 19],
-            vec![9, 10, 11, 20, 21],
-            vec![9, 10, 11, 22, 23],
+            vec![6, 7, 16, 17],
+            vec![6, 8, 18, 19],
+            vec![9, 10, 20, 21],
+            vec![9, 11, 22, 23],
             vec![7, 2, 8, 3],
             vec![2, 6],
             vec![3, 6],
@@ -372,10 +372,10 @@ fn fixture_a_region_units_minimal_and_full() {
         vec![
             vec![12, 13, 24],
             vec![14, 15, 25],
-            vec![6, 7, 8, 16, 17, 26],
-            vec![6, 7, 8, 18, 19, 27],
-            vec![9, 10, 11, 20, 21, 28],
-            vec![9, 10, 11, 22, 23, 29],
+            vec![6, 7, 16, 17, 26],
+            vec![6, 8, 18, 19, 27],
+            vec![9, 10, 20, 21, 28],
+            vec![9, 11, 22, 23, 29],
             vec![7, 2, 8, 3],
             vec![2, 6],
             vec![3, 6],

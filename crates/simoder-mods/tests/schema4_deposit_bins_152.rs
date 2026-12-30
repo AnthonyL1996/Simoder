@@ -194,7 +194,7 @@ fn region_anchor_bins_are_populated_from_per_city_claim_ratings() {
         great_works: &[],
         graph: UnitGraphInput {
             city_components: &[0, 0],
-            great_work_components: &[],
+            city_great_works: &[None, None],
         },
         road_elevation: HIGHWAY_Z,
         options: UnitOptions::minimal(),

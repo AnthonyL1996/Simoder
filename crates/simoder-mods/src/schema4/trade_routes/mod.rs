@@ -57,8 +57,8 @@
 //! self `CCCC` + per-city `AAAA` for all cities; `B` rows over the pair set
 //! (`pairScope`), grouped by **round** `r = i XOR j` (0-based city indices; `r > 8` folds into
 //! `B8`) — for six cities this reproduces Caspiar's grouping exactly (`B1` = adjacent pairs,
-//! `B2`..`B7` = the cross pairs); `D` rows for each Great Work over its road-connected cities
-//! only; `E` rows over the `regionGroup` city set (default: cities connected to at least one
+//! `B2`..`B7` = the cross pairs); `D` rows for each Great Work over the cities it is the
+//! nearest one to by road (`RegionConnectivity::great_work_of_city`), so one per city; `E` rows over the `regionGroup` city set (default: cities connected to at least one
 //! Great Work). Pair rows are **not** connectivity-filtered when `pairScope = "all"` (Fixture A1
 //! mirrors Vanilla's all-pairs table); `"connected"` keeps only road-reachable pairs (Fixture
 //! A2). Great Works rows always require connectivity: an explicit `greatWorkLinks` city that is

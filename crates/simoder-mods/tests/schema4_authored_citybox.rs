@@ -155,7 +155,7 @@ fn synthesized_city_tail_carries_one_city_box_per_region_city() {
         great_works: &[],
         graph: UnitGraphInput {
             city_components: &[0, 0],
-            great_work_components: &[],
+            city_great_works: &[None, None],
         },
         road_elevation: Z,
         portal_position: [0.0, 0.0, Z],

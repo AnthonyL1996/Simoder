@@ -517,17 +517,17 @@ cities = [\"b1\", \"b2\", \"c1\", \"c2\"]
 }
 
 #[test]
-fn fixture_b_routes_give_every_city_all_three_great_works_and_b2_drops_t2() {
-    // Fixture B, all connected: 6 self + 18 D + 6 A + 30 B + 6 E = 66 first rows;
-    // 12 self + 6 A + 30 B + 18 D + 6 E = 72 second rows.
+fn fixture_b_routes_give_every_city_its_nearest_great_work_and_b2_drops_t2() {
+    // Fixture B, all connected: 6 self + 6 D + 6 A + 30 B + 6 E = 54 first rows;
+    // 12 self + 6 A + 30 B + 6 D + 6 E = 60 second rows.
     let dir = fixture_b_mod(None, "[trade]\nmode = \"auto\"\n");
     let region = only_region(dir.path());
     let connectivity = &region.roads.as_ref().expect("roads").connectivity;
     assert_eq!(connectivity.component_count(), 1);
     let (_, bytes, table, _) = routed_plan(&dir);
-    assert_eq!(table.first.len(), 66);
-    assert_eq!(table.second.len(), 72);
-    assert_eq!(bytes.len(), 12 + 66 * 16 + 72 * 20);
+    assert_eq!(table.first.len(), 54);
+    assert_eq!(table.second.len(), 60);
+    assert_eq!(bytes.len(), 12 + 54 * 16 + 60 * 20);
     let names = ["b1", "b2", "b3", "t1", "t2", "t3"];
     let uids = city_uids(&names);
     let gw = [
@@ -535,17 +535,21 @@ fn fixture_b_routes_give_every_city_all_three_great_works_and_b2_drops_t2() {
         great_work_site_uid(REGION_VIEW_BOX_UID_BASE, 6, 1).expect("default GW2 uid"),
         great_work_site_uid(REGION_VIEW_BOX_UID_BASE, 6, 2).expect("default GW3 uid"),
     ];
-    // D first rows: 3 GWs x 6 cities = 18, GW order then city order.
-    for (work_index, work_uid) in gw.iter().enumerate() {
-        for (city_index, name) in names.iter().enumerate() {
-            assert_eq!(
-                table.first[6 + work_index * 6 + city_index],
-                [*work_uid, *work_uid, TRADE_GREAT_WORK_ID, uids[*name]],
-                "D row GW{work_index} -> {name}"
-            );
-        }
-    }
-    // All 15 unordered pairs are present as B rows, each city's second-row D set covers 3 GWs.
+    // D first rows: each city with its nearest Great Work by road, GW order then city order. The
+    // ring meets the chord at its two ends only, so no city is nearest to the middle one.
+    let nearest: [&[&str]; 3] = [&["b1", "t1"], &[], &["b2", "b3", "t2", "t3"]];
+    let expected: Vec<[u32; 4]> = nearest
+        .iter()
+        .zip(gw)
+        .flat_map(|(cities, work_uid)| {
+            cities
+                .iter()
+                .map(move |name| (work_uid, *name))
+        })
+        .map(|(work_uid, name)| [work_uid, work_uid, TRADE_GREAT_WORK_ID, uids[name]])
+        .collect();
+    assert_eq!(table.first[6..12], expected);
+    // All 15 unordered pairs are present as B rows, each city has one second D row.
     for name in names {
         let d_rows: Vec<[u32; 5]> = table
             .second
@@ -553,9 +557,12 @@ fn fixture_b_routes_give_every_city_all_three_great_works_and_b2_drops_t2() {
             .copied()
             .filter(|row| row[0] == uids[name] && row[1] == TRADE_GREAT_WORK_ID)
             .collect();
-        assert_eq!(d_rows.len(), 3, "{name} has 3 D second rows");
-        let out_uids: BTreeSet<u32> = d_rows.iter().map(|row| row[2]).collect();
-        assert_eq!(out_uids, gw.iter().copied().collect::<BTreeSet<_>>());
+        assert_eq!(d_rows.len(), 1, "{name} has one D second row");
+        let own = nearest
+            .iter()
+            .position(|cities| cities.contains(&name))
+            .expect("every city has a Great Work");
+        assert_eq!(d_rows[0][2], gw[own], "{name}");
     }
     let b_trades: BTreeSet<u32> = table
         .first
@@ -576,8 +583,8 @@ fn fixture_b_routes_give_every_city_all_three_great_works_and_b2_drops_t2() {
     // B2: T2's top spine detached -> T2 has no B, D or E rows; 10 pairs remain.
     let dir = fixture_b_mod(Some((4096.0, 12288.0)), "[trade]\nmode = \"auto\"\n");
     let (_, _, b2_table, _) = routed_plan(&dir);
-    assert_eq!(b2_table.first.len(), 52);
-    assert_eq!(b2_table.second.len(), 58);
+    assert_eq!(b2_table.first.len(), 42);
+    assert_eq!(b2_table.second.len(), 48);
     let t2 = uids["t2"];
     let t2_rows: Vec<[u32; 5]> = b2_table
         .second
@@ -597,14 +604,14 @@ fn fixture_b_routes_give_every_city_all_three_great_works_and_b2_drops_t2() {
             .iter()
             .filter(|row| row[0] == uids[name] && row[1] == TRADE_GREAT_WORK_ID)
             .count();
-        assert_eq!(d_rows, 3, "{name} still reaches all 3 GWs");
+        assert_eq!(d_rows, 1, "{name} keeps its Great Work");
     }
     let d_first = b2_table
         .first
         .iter()
         .filter(|row| row[2] == TRADE_GREAT_WORK_ID)
         .count();
-    assert_eq!(d_first, 15, "3 GWs x 5 connected cities");
+    assert_eq!(d_first, 5, "one Great Work per connected city");
     let e_first = b2_table
         .first
         .iter()
@@ -702,7 +709,7 @@ fn pair_routes_bind_real_region_pair_marker_uids_including_shuffled_rebased_8_ci
         great_works: &[],
         graph: UnitGraphInput {
             city_components: &components,
-            great_work_components: &[],
+            city_great_works: &[None; 8],
         },
         road_elevation: -846.0,
         options: UnitOptions::full(),

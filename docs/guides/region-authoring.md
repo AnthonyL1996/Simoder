@@ -730,6 +730,9 @@ Authoring tips and rules:
   `[[portals]]` explicitly when you need the DESIGN spine portal `(6144, 4096)`.
 - **Great Works attach by proximity:** a slot joins the road component when its centre is within
   512 m of a road (no dedicated endpoint needed; the spur ends at the slot centre).
+- **One Great Work per city:** each city is linked to the attached slot nearest to its portal along the
+  roads. Place and connect slots so that each one is the nearest to at least one city; a slot without a
+  city can't be opened in the region view. `[[trade.greatWorkLinks]]` chooses the slot by hand.
 - **Edge markers / external access:** road **endpoints** in the outer 0.96 border band
   (`|x| >= 0.96 * width/2` or `|y| >= 0.96 * height/2`; 15728.64 m for a 32 km region) derive
   markers automatically. Add `[[edgeMarkers]]` (0.96 band, within 512 m of a road) for a road
@@ -768,8 +771,8 @@ regionGroup = "greatWorkConnected"   # "greatWorkConnected" | "all" | "none"
 
 - `auto` emits self (`CCCCCCC2`) and region-link (`AAAAAAA2`) rows for every city; pair rows
   (`B1..B8`) grouped by `i XOR j` over city order (six cities reproduce Vanilla's grouping:
-  `B1` = adjacent pairs, `B2..B7` cross pairs); Great-Works rows (`DDDDDDD2`) only for cities
-  road-connected to that slot; and `EEEEEEE2` rows over the cities connected to at least one Great
+  `B1` = adjacent pairs, `B2..B7` cross pairs); Great-Works rows (`DDDDDDD2`) only for the
+  cities linked to that slot; and `EEEEEEE2` rows over the cities connected to at least one Great
   Work by default. `pairScope = "connected"` needs roads (it is rejected without them); without
   roads `pairScope = "all"` emits self/region-link and all-pairs `B` rows only.
 - A pair table can list pairs the road graph does not connect (`pairScope = "all"`): that is the
@@ -839,7 +842,7 @@ regionGroup = "greatWorkConnected"   # "greatWorkConnected" | "all" | "none"
   Works metadata, roads/rail/waterways, portals/edge markers and the `08068AEE` trade table are
   validated and emitted; when roads are authored EGB synthesis also emits the region/city
   EcoPathSet tails and
-  regional/city units (Great Works site/support units for every slot, plot anchors + two plot
+  regional/city units (Great Works site and support units, plot anchors + two plot
   auxiliaries per city, city boxes,
   proxies/links, portals, trade links, edge markers, one highway junction per city;
   `plan_region`/mount select `UnitOptions::full()`).

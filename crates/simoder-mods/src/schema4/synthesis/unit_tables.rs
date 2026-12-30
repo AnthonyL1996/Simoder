@@ -8,24 +8,24 @@
 //! - **Tier R1 (always):** one shared-plot `0x8C9C3F0F` plot anchor per city at its absolute
 //!   position `[x, y, anchor_z]` (uid = city uid, identity rotation, flags 14, ctrl
 //!   `[0,0,0xFFFFFFFF,0]`, the 22 retail anchor bins with the four deposit claim ratings and
-//!   `0xEAFB3FE5 = 0`), one `0x0EAA3965` Great-Works site unit at each Great-Work centre with two
-//!   `0xDA9FC2BA` aux units per Great Work, and two plot auxiliaries per city (`0x752D7FDD` at
+//!   `0xEAFB3FE5 = 0`), one `0x0EAA3965` Great-Works site unit at each Great-Work centre with one
+//!   `0xDA9FC2BA` aux unit per city linked to it, and two plot auxiliaries per city (`0x752D7FDD` at
 //!   `anchor + (0, -4000, +800)`, `0x133D5E11` at `anchor + (0, +4000, +800)`, flags 14, ctrl
 //!   `[0,0,0xFFFFFFFF,3]`, connected to their city's anchor). The `0x7C69400A` 155-bin route
 //!   controller and the approach/junction/interchange markers of the full Confluence layout are
 //!   not emitted by this path; the anchor family is the load-bearing region-view plot target.
-//!   Connections bind each anchor to
-//!   its Great Work's site + aux units and both plot auxiliaries (and to its pair markers when
-//!   enabled); the Great Work site connects its component's anchors and its aux units, and each
-//!   aux connects the first/second component anchor and the site.
+//!   Connections bind each anchor to its Great Work's site, its own aux unit and both plot
+//!   auxiliaries (and to its pair markers when enabled); the site lists each linked city's aux
+//!   unit and anchor, and each aux connects its city's anchor and the site. A city is linked to
+//!   one Great Work at most, as in the retail regions.
 //! - **Tier R2 (option `pair_markers`):** two `0x98222E38..3F` pair markers (one per direction)
 //!   for every pair of cities in the same road component that has a [`trade_pair_family`], at the
 //!   10% offset (`city_i + 0.1 * (partner - city_i)`), each connected to its own city anchor and to
 //!   the marker of the other direction; the anchors also list their own pair markers.
 //!
 //! City layout follows section 3.3: the shipped 8 km donor 14-unit tail is rebuilt/extended with
-//! one CityBox per region city, one Great-Works proxy per Great Work, a Great-Works link unit for
-//! each attached Great Work, the RoadPortal relocated to the authored portal with an outward
+//! one CityBox per region city, one Great-Works proxy per Great Work, one Great-Works link unit
+//! for the city's own Great Work, the RoadPortal relocated to the authored portal with an outward
 //! tangent rotation, the donor local rail/boat/air portals, the donor trading hub bound to the
 //! road-connected trade partner (or its own uid when it has none), optional Vanilla-parity
 //! other-city trade links + boat/air proxies (option `trade_links`), and explicit `0x22DD0345`
@@ -40,7 +40,9 @@
 //! Records are emitted in a fixed slot order (documented on each builder). Site-bound units reuse
 //! the site uid (`EAD38A03` = city uid, `32324E80` = Great-Work uid, region plot anchor = city
 //! uid, region `0EAA3965` = Great-Work uid); every other unit receives consecutive uids starting
-//! at `max(site uid) + 1` in slot order. `next_uid = max(uid) + 1`. Connection words are slot
+//! at `max(site uid) + 1` in slot order. In the region table two uids stay reserved per Great Work
+//! for its first two aux units and further aux units come last, so the pair-marker uids named by
+//! the `08068AEE` rows do not depend on which city is linked to which site. `next_uid = max(uid) + 1`. Connection words are slot
 //! indices in the same table. These builders return the local allocation; `build_regional_egb`
 //! rebases the internal uids into the region slot's reserved block
 //! (`0x6000_0000 + slot * 512`, region/city sub-blocks) when the binding carries a region slot, so
@@ -173,6 +175,9 @@ pub struct RegionCityPlacement {
     pub deposit_ratings: Option<ClaimRatings>,
 }
 
+/// Uids the region table reserves per Great Work for its first two `0xDA9FC2BA` aux units.
+const RESERVED_AUX_UIDS_PER_GREAT_WORK: u32 = 2;
+
 /// Great-Work placement in region-page metres and its **binding-owned** allocated site uid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GreatWorkPlacement {
@@ -190,8 +195,8 @@ pub struct GreatWorkPlacement {
 pub struct UnitGraphInput<'a> {
     /// Component label per city (`city_component`), in city binding order.
     pub city_components: &'a [usize],
-    /// Component label per Great Work (`great_work_component`), in Great-Work binding order.
-    pub great_work_components: &'a [Option<usize>],
+    /// Great-Work index each city is linked to (`great_work_of_city`), in city binding order.
+    pub city_great_works: &'a [Option<usize>],
 }
 
 /// Optional unit tiers. [`UnitOptions::full`] is the tier `plan_region`/mount emits for
@@ -337,6 +342,16 @@ pub enum UnitPlanError {
         /// Supplied length.
         actual: usize,
     },
+    /// A city is linked to a Great Work that does not exist.
+    #[error("city {city} is linked to Great Work {index}, but the region has {great_works}")]
+    GreatWorkOutOfRange {
+        /// City binding index.
+        city: usize,
+        /// Supplied Great-Work index.
+        index: usize,
+        /// Great-Work count.
+        great_works: usize,
+    },
     /// The city index is out of range.
     #[error("city index {index} is out of range for {cities} cities")]
     CityOutOfRange {
@@ -451,12 +466,21 @@ fn validate_common(
             actual: graph.city_components.len(),
         });
     }
-    if graph.great_work_components.len() != great_works.len() {
+    if graph.city_great_works.len() != cities.len() {
         return Err(UnitPlanError::GraphLength {
-            field: "great_work_components",
-            expected: great_works.len(),
-            actual: graph.great_work_components.len(),
+            field: "city_great_works",
+            expected: cities.len(),
+            actual: graph.city_great_works.len(),
         });
+    }
+    for (city, great_work) in graph.city_great_works.iter().enumerate() {
+        if let Some(index) = great_work.filter(|&index| index >= great_works.len()) {
+            return Err(UnitPlanError::GreatWorkOutOfRange {
+                city,
+                index,
+                great_works: great_works.len(),
+            });
+        }
     }
     for (index, city) in cities.iter().enumerate() {
         if !(city.box_half_meters[0].is_finite()
@@ -516,6 +540,18 @@ fn is_isolated_city(city_index: usize, city_components: &[usize]) -> bool {
         <= 1
 }
 
+/// Cities linked to Great Work `work_index`, in city binding order.
+fn cities_linked_to(
+    work_index: usize,
+    city_great_works: &[Option<usize>],
+) -> impl Iterator<Item = usize> + '_ {
+    city_great_works
+        .iter()
+        .enumerate()
+        .filter(move |(_, great_work)| **great_work == Some(work_index))
+        .map(|(city_index, _)| city_index)
+}
+
 /// Assign consecutive uids from `max(site uid) + 1` to every unit whose uid is 0.
 fn allocate_uids(units: &mut [UnitRecord]) -> Result<UnitTable, UnitPlanError> {
     let next = units
@@ -543,7 +579,7 @@ fn allocate_uids(units: &mut [UnitRecord]) -> Result<UnitTable, UnitPlanError> {
 /// region-view plot scale `max(box_half_x, box_half_y) / 1024` as the anchor's uniform scale with
 /// `UNIT_FLAG_SCALE` set, while 2 km anchors keep flags 14 and scale 1.0 so their bytes stay
 /// retail-identical), then for each Great Work in binding order
-/// `[0x0EAA3965, 0xDA9FC2BA, 0xDA9FC2BA]`, then two plot auxiliaries per city in binding order
+/// `0x0EAA3965` and one `0xDA9FC2BA` per linked city in city order, then two plot auxiliaries per city in binding order
 /// (`0x752D7FDD` south at `[x, y - 4000, anchor_z + 800]`, `0x133D5E11` north at
 /// `[x, y + 4000, anchor_z + 800]`, flags 14, ctrl `[0, 0, 0xFFFFFFFF, 3]`), then (when
 /// `pair_markers`) two pair markers per road-connected pair, ordered by first and second city. The
@@ -590,9 +626,16 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
         anchor_slots.push(units.len());
         units.push(record);
     }
-    // 2. Great-Works site + two aux units per Great Work.
-    let mut work_slots: Vec<(usize, usize, usize)> = Vec::with_capacity(great_works.len());
-    for work in great_works {
+    // 2. Great-Works site + one aux unit per linked city.
+    let first_internal_uid = cities
+        .iter()
+        .map(|city| city.uid)
+        .chain(great_works.iter().map(|work| work.site_uid))
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    let mut work_slots: Vec<(usize, Vec<(usize, usize)>)> = Vec::with_capacity(great_works.len());
+    for (work_index, work) in great_works.iter().enumerate() {
         let mut site = template(GREAT_WORK_SITE_ID, 0)?;
         site.place(
             [work.x_meters, work.y_meters, road_elevation],
@@ -603,8 +646,8 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
         site.set_connections(Vec::new());
         let site_slot = units.len();
         units.push(site);
-        let mut aux_slots = Vec::with_capacity(2);
-        for _ in 0..2 {
+        let mut city_aux_slots = Vec::new();
+        for city_index in cities_linked_to(work_index, graph.city_great_works) {
             let mut aux = template(GREAT_WORK_AUX_ID, 0)?;
             aux.place(
                 [work.x_meters, work.y_meters, road_elevation],
@@ -613,10 +656,10 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
             );
             aux.uid = 0;
             aux.set_connections(Vec::new());
-            aux_slots.push(units.len());
+            city_aux_slots.push((city_index, units.len()));
             units.push(aux);
         }
-        work_slots.push((site_slot, aux_slots[0], aux_slots[1]));
+        work_slots.push((site_slot, city_aux_slots));
     }
     // 3. Two plot auxiliaries per city, after the Great-Work block: south then north.
     let mut plot_aux_slots: Vec<(usize, usize)> = Vec::with_capacity(cities.len());
@@ -700,13 +743,11 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
     }
     // 5. Bind connections now that every slot is known.
     for city_index in 0..cities.len() {
-        let component = graph.city_components[city_index];
         let mut connections: Vec<u32> = Vec::new();
-        for (work_index, &(site_slot, aux_a, aux_b)) in work_slots.iter().enumerate() {
-            if graph.great_work_components[work_index] == Some(component) {
-                connections.push(site_slot as u32);
-                connections.push(aux_a as u32);
-                connections.push(aux_b as u32);
+        for (site_slot, city_aux_slots) in &work_slots {
+            for &(_, aux_slot) in city_aux_slots.iter().filter(|(city, _)| *city == city_index) {
+                connections.push(*site_slot as u32);
+                connections.push(aux_slot as u32);
             }
         }
         let (south_slot, north_slot) = plot_aux_slots[city_index];
@@ -721,36 +762,15 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
         units[south_slot].set_connections(vec![anchor_slots[city_index] as u32]);
         units[north_slot].set_connections(vec![anchor_slots[city_index] as u32]);
     }
-    for (work_index, &(site_slot, aux_a, aux_b)) in work_slots.iter().enumerate() {
-        let component = graph.great_work_components[work_index];
-        let markers: Vec<usize> = match component {
-            Some(label) => (0..cities.len())
-                .filter(|&index| graph.city_components[index] == label)
-                .map(|index| anchor_slots[index])
-                .collect(),
-            None => Vec::new(),
-        };
-        let site_connections = match markers.as_slice() {
-            [first, second] => vec![aux_a as u32, *first as u32, aux_b as u32, *second as u32],
-            _ => {
-                let mut connections = vec![aux_a as u32, aux_b as u32];
-                connections.extend(markers.iter().map(|&slot| slot as u32));
-                connections
-            }
-        };
-        units[site_slot].set_connections(site_connections);
-        let first_marker = markers.first().copied();
-        let second_marker = markers.get(1).copied().or(first_marker);
-        units[aux_a].set_connections(
-            first_marker
-                .map(|marker| vec![marker as u32, site_slot as u32])
-                .unwrap_or_else(|| vec![site_slot as u32]),
-        );
-        units[aux_b].set_connections(
-            second_marker
-                .map(|marker| vec![marker as u32, site_slot as u32])
-                .unwrap_or_else(|| vec![site_slot as u32]),
-        );
+    for (site_slot, city_aux_slots) in &work_slots {
+        let mut site_connections = Vec::with_capacity(city_aux_slots.len() * 2);
+        for &(city_index, aux_slot) in city_aux_slots {
+            let anchor_slot = anchor_slots[city_index] as u32;
+            site_connections.push(aux_slot as u32);
+            site_connections.push(anchor_slot);
+            units[aux_slot].set_connections(vec![anchor_slot, *site_slot as u32]);
+        }
+        units[*site_slot].set_connections(site_connections);
     }
     for (&(from, to), &own_pair) in &pair_slots {
         units[own_pair].set_connections(vec![
@@ -758,7 +778,28 @@ pub fn region_unit_table(inputs: &RegionUnitInputs<'_>) -> Result<UnitTable, Uni
             pair_slots[&(to, from)] as u32,
         ]);
     }
-    allocate_uids(&mut units)
+    // 6. Uids: two per Great Work for its first two aux units, then every other unit in slot
+    //    order, then the remaining aux units.
+    let mut next_uid = first_internal_uid;
+    let mut late_aux_slots = Vec::new();
+    for (_, city_aux_slots) in &work_slots {
+        for (offset, &(_, aux_slot)) in city_aux_slots.iter().enumerate() {
+            if offset < RESERVED_AUX_UIDS_PER_GREAT_WORK as usize {
+                units[aux_slot].uid = next_uid + offset as u32;
+            } else {
+                late_aux_slots.push(aux_slot);
+            }
+        }
+        next_uid = next_uid.saturating_add(RESERVED_AUX_UIDS_PER_GREAT_WORK);
+    }
+    let other_slots: Vec<usize> = (0..units.len())
+        .filter(|&slot| units[slot].uid == 0 && !late_aux_slots.contains(&slot))
+        .collect();
+    for slot in other_slots.into_iter().chain(late_aux_slots) {
+        units[slot].uid = next_uid;
+        next_uid = next_uid.saturating_add(1);
+    }
+    Ok(UnitTable::from_units(units)?)
 }
 
 /// Build the CityBox records (`0xEAD38A03`) for one city state's tail: one per region city at
@@ -847,7 +888,7 @@ pub fn city_box_records(
 /// Build one city's unit table (core city set, plus Tier C2 trade links when enabled).
 ///
 /// Slot order: telemetry, controller, `EAD38A03` per region city (binding order), `32324E80` per
-/// Great Work (binding order), `8C214A11` per attached Great Work, `FDC12539`, `F9CB4467`,
+/// Great Work (binding order), `8C214A11` for the city's own Great Work, `FDC12539`, `F9CB4467`,
 /// `C557A5D1`, `9085E5AC`, `4109A3CD` hub, `A70FD2CA` road portal, `A30B4F58` rail portal,
 /// `B9426ECA` boat portal, `C069767C` air portal, (`trade_link`, [`A70FD2CA`, `A30B4F58` when in
 /// the same road component], `B9426ECA`, `C069767C`) per non-partner, non-isolated city when
@@ -932,11 +973,11 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
         proxy_slots.push(units.len());
         units.push(record);
     }
-    // 4. Great-Works links for Great Works attached to this city's component.
-    let city_component = graph.city_components[city_index];
+    // 4. Great-Works link for this city's own Great Work: the region view opens the panel of the
+    //    first linked site only.
     let mut link_slots: HashMap<usize, usize> = HashMap::new();
     for (work_index, work) in great_works.iter().enumerate() {
-        if graph.great_work_components[work_index] != Some(city_component) {
+        if graph.city_great_works[city_index] != Some(work_index) {
             continue;
         }
         let mut record = template(GREAT_WORK_CITY_LINK_ID, 0)?;
@@ -1104,7 +1145,8 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
                 target.x_meters - city.x_meters,
                 target.y_meters - city.y_meters,
             ];
-            let same_road_component = graph.city_components[target_index] == city_component;
+            let same_road_component = 
+                graph.city_components[target_index] == graph.city_components[city_index];
             let mut link_connections = Vec::with_capacity(if same_road_component { 4 } else { 2 });
             if same_road_component {
                 let mut remote_road =

@@ -92,7 +92,7 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
     ensure_game_data();
     // Components: 0 = {c0} with GW0, 1 = {c1,c2} with GW1, 2 = {c3} with GW2, 3 = {c4} with no
     // GW. GW3 is unattached. Each city emits one plot anchor + two plot auxiliaries; each Great
-    // Work emits one site + two aux units.
+    // Work emits one site and one aux unit per linked city.
     let cities = cities(&[
         (0.0, 0.0),
         (1000.0, 0.0),
@@ -107,10 +107,10 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         (3000.0, 100.0),
     ]);
     let city_components = [0usize, 1, 1, 2, 3];
-    let work_components = [Some(0usize), Some(1), Some(2), None];
+    let city_great_works = [Some(0usize), Some(1), Some(1), Some(2), None];
     let graph = UnitGraphInput {
         city_components: &city_components,
-        great_work_components: &work_components,
+        city_great_works: &city_great_works,
     };
     let elevation = -846.0_f32;
     let minimal = region_unit_table(&RegionUnitInputs {
@@ -121,8 +121,8 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         options: UnitOptions::minimal(),
     })
     .unwrap();
-    // 5 anchors + 4 GW sites + 8 GW aux + 10 plot aux = 27 units.
-    assert_eq!(minimal.units.len(), 27);
+    // 5 anchors + 4 GW sites + 4 GW aux + 10 plot aux = 23 units.
+    assert_eq!(minimal.units.len(), 23);
     assert_eq!(minimal.next_uid(), 222);
     assert_eq!(
         unit_ids(&minimal),
@@ -134,16 +134,12 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
             0x8C9C_3F0F, // anchor c4
             0x0EAA_3965,
             0xDA9F_C2BA,
-            0xDA9F_C2BA,
             0x0EAA_3965,
             0xDA9F_C2BA,
             0xDA9F_C2BA,
             0x0EAA_3965,
             0xDA9F_C2BA,
-            0xDA9F_C2BA,
             0x0EAA_3965,
-            0xDA9F_C2BA,
-            0xDA9F_C2BA,
             0x752D_7FDD, // plot aux c0 south
             0x133D_5E11, // plot aux c0 north
             0x752D_7FDD, // plot aux c1 south
@@ -161,43 +157,35 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         uids,
         vec![
             100, 101, 102, 103, 104, // anchors keep the city uids
-            200, 204, 205, 201, 206, 207, 202, 208, 209, 203, 210, 211, // GW sites + aux
+            200, 204, 201, 206, 207, 202, 208, 203, // GW sites + aux, two uids kept per site
             212, 213, 214, 215, 216, 217, 218, 219, 220, 221, // allocated plot aux
         ]
     );
     let connections = |slot: usize| minimal.units[slot].connections.clone();
-    // Slots: anchors 0..4, GW0 (5,6,7), GW1 (8,9,10), GW2 (11,12,13), GW3 (14,15,16), plot aux
-    // c0 (17,18), c1 (19,20), c2 (21,22), c3 (23,24), c4 (25,26). Anchor connections list the
-    // component Great-Work site/aux units and then the city's south/north plot auxiliaries.
-    assert_eq!(connections(0), vec![5, 6, 7, 17, 18], "GW0 + plot aux");
-    assert_eq!(connections(1), vec![8, 9, 10, 19, 20], "GW1 + plot aux");
-    assert_eq!(connections(2), vec![8, 9, 10, 21, 22]);
-    assert_eq!(connections(3), vec![11, 12, 13, 23, 24]);
+    // Slots: anchors 0..4, GW0 (5,6), GW1 (7,8,9), GW2 (10,11), GW3 12, plot aux c0 (13,14),
+    // c1 (15,16), c2 (17,18), c3 (19,20), c4 (21,22). Each anchor lists its site, its own aux unit
+    // and then the city's south/north plot auxiliaries.
+    assert_eq!(connections(0), vec![5, 6, 13, 14], "GW0 + plot aux");
+    assert_eq!(connections(1), vec![7, 8, 15, 16], "GW1 + plot aux");
+    assert_eq!(connections(2), vec![7, 9, 17, 18]);
+    assert_eq!(connections(3), vec![10, 11, 19, 20]);
     assert_eq!(
         connections(4),
-        vec![25, 26],
-        "component without a Great Work still links its plot auxiliaries"
+        vec![21, 22],
+        "city without a Great Work still links its plot auxiliaries"
     );
-    assert_eq!(
-        connections(5),
-        vec![6, 7, 0],
-        "one marker: [DA9a, DA9b, M0]"
-    );
+    assert_eq!(connections(5), vec![6, 0], "one city: [aux, anchor]");
     assert_eq!(connections(6), vec![0, 5]);
-    assert_eq!(connections(7), vec![0, 5]);
     assert_eq!(
-        connections(8),
-        vec![9, 1, 10, 2],
-        "two markers: [DA9a, M0, DA9b, M1]"
+        connections(7),
+        vec![8, 1, 9, 2],
+        "two cities: [aux, anchor] per city"
     );
-    assert_eq!(connections(9), vec![1, 8]);
-    assert_eq!(connections(10), vec![2, 8]);
-    assert_eq!(connections(11), vec![12, 13, 3]);
-    assert_eq!(connections(12), vec![3, 11]);
-    assert_eq!(connections(13), vec![3, 11]);
-    assert_eq!(connections(14), vec![15, 16], "unattached GW: [DA9a, DA9b]");
-    assert_eq!(connections(15), vec![14]);
-    assert_eq!(connections(16), vec![14]);
+    assert_eq!(connections(8), vec![1, 7]);
+    assert_eq!(connections(9), vec![2, 7]);
+    assert_eq!(connections(10), vec![11, 3]);
+    assert_eq!(connections(11), vec![3, 10]);
+    assert!(connections(12).is_empty(), "no city is linked to GW3");
     for (slot, &(x, y)) in [
         (0.0, 0.0),
         (1000.0, 0.0),
@@ -254,7 +242,10 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
             );
         }
     }
-    for (work_index, slot) in [5usize, 8, 11, 14].into_iter().enumerate() {
+    for (work_index, (slot, aux_count)) in [(5usize, 1usize), (7, 2), (10, 1), (12, 0)]
+        .into_iter()
+        .enumerate()
+    {
         let work = gws[work_index];
         let site = &minimal.units[slot];
         assert_eq!(site.id, 0x0EAA_3965);
@@ -265,10 +256,10 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         );
         assert_eq!(site.site_uid(), None, "0EAA3965 carries no site bin");
         assert_eq!(site.rotation, IDENTITY_ROTATION);
-        assert_eq!(minimal.units[slot + 1].position, site.position);
-        assert_eq!(minimal.units[slot + 2].position, site.position);
-        assert_eq!(minimal.units[slot + 1].id, 0xDA9F_C2BA);
-        assert_eq!(minimal.units[slot + 2].id, 0xDA9F_C2BA);
+        for aux in &minimal.units[slot + 1..=slot + aux_count] {
+            assert_eq!(aux.id, 0xDA9F_C2BA);
+            assert_eq!(aux.position, site.position);
+        }
     }
     // Plot auxiliaries: south at y-4000, north at y+4000, both at anchor z + 800, flags 14,
     // identity rotation, ctrl [0,0,FFFFFFFF,3], connected only to their city anchor.
@@ -282,7 +273,7 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
     .iter()
     .enumerate()
     {
-        let (south_slot, north_slot) = (17 + 2 * city_index, 18 + 2 * city_index);
+        let (south_slot, north_slot) = (13 + 2 * city_index, 14 + 2 * city_index);
         let anchor_z = elevation + 800.0;
         assert_eq!(
             minimal.units[south_slot].position,
@@ -310,42 +301,42 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         options: UnitOptions::full(),
     })
     .unwrap();
-    assert_eq!(full.units.len(), 29);
+    assert_eq!(full.units.len(), 25);
     assert_eq!(full.next_uid(), 224);
-    assert_eq!(&unit_ids(&full)[27..], &[0x9822_2E3E, 0x9822_2E3E]);
-    let pair_uids: Vec<u32> = full.units[27..].iter().map(|unit| unit.uid).collect();
+    assert_eq!(&unit_ids(&full)[23..], &[0x9822_2E3E, 0x9822_2E3E]);
+    let pair_uids: Vec<u32> = full.units[23..].iter().map(|unit| unit.uid).collect();
     assert_eq!(pair_uids, vec![222, 223]);
     let pair_pos = |slot: usize| full.units[slot].position;
     assert_eq!(
-        pair_pos(27),
+        pair_pos(23),
         [1100.0, 0.0, SCHEMATIC_UNIT_Z],
         "c1 + 0.1 * (c2 - c1)"
     );
     assert_eq!(
-        pair_pos(28),
+        pair_pos(24),
         [1900.0, 0.0, SCHEMATIC_UNIT_Z],
         "c2 + 0.1 * (c1 - c2)"
     );
     assert_eq!(
-        full.units[27].map_x,
+        full.units[23].map_x,
         (1100.0 + REGION_UNIT_MAP_HALF) / (2.0 * REGION_UNIT_MAP_HALF)
     );
-    assert_eq!(full.units[27].position[2], SCHEMATIC_UNIT_Z);
+    assert_eq!(full.units[23].position[2], SCHEMATIC_UNIT_Z);
     // The third row points at the partner: east for c1, west for c2.
-    assert_eq!(full.units[27].rotation[6..], [1.0, 0.0, 0.0]);
-    assert_eq!(full.units[28].rotation[6..], [-1.0, 0.0, 0.0]);
-    assert_eq!(full.units[1].connections, vec![8, 9, 10, 19, 20, 27]);
-    assert_eq!(full.units[2].connections, vec![8, 9, 10, 21, 22, 28]);
-    assert_eq!(full.units[27].connections, vec![1, 28]);
-    assert_eq!(full.units[28].connections, vec![2, 27]);
+    assert_eq!(full.units[23].rotation[6..], [1.0, 0.0, 0.0]);
+    assert_eq!(full.units[24].rotation[6..], [-1.0, 0.0, 0.0]);
+    assert_eq!(full.units[1].connections, vec![7, 8, 15, 16, 23]);
+    assert_eq!(full.units[2].connections, vec![7, 9, 17, 18, 24]);
+    assert_eq!(full.units[23].connections, vec![1, 24]);
+    assert_eq!(full.units[24].connections, vec![2, 23]);
     assert_eq!(
         full.units[0].connections,
-        vec![5, 6, 7, 17, 18],
-        "GW0 component unchanged"
+        vec![5, 6, 13, 14],
+        "GW0 city unchanged"
     );
-    assert_eq!(full.units[3].connections, vec![11, 12, 13, 23, 24]);
-    assert_eq!(full.units[4].connections, vec![25, 26]);
-    assert_eq!(full.units[8].connections, vec![9, 1, 10, 2]);
+    assert_eq!(full.units[3].connections, vec![10, 11, 19, 20]);
+    assert_eq!(full.units[4].connections, vec![21, 22]);
+    assert_eq!(full.units[7].connections, vec![8, 1, 9, 2]);
 }
 
 #[test]
@@ -353,16 +344,17 @@ fn region_unit_table_rejects_invalid_inputs() {
     ensure_game_data();
     let gws = works(&[(0.0, 0.0)]);
     let cities_one = cities(&[(0.0, 0.0)]);
-    let empty_works: [Option<usize>; 0] = [];
+    let empty_links: [Option<usize>; 0] = [];
     let one = [0usize];
     let some = [Some(0usize)];
+    let missing_work = [Some(1usize)];
     assert!(matches!(
         region_unit_table(&RegionUnitInputs {
             cities: &[],
             great_works: &[],
             graph: UnitGraphInput {
                 city_components: &[],
-                great_work_components: &[]
+                city_great_works: &[]
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal()
@@ -375,7 +367,7 @@ fn region_unit_table_rejects_invalid_inputs() {
             great_works: &gws,
             graph: UnitGraphInput {
                 city_components: &[0, 0],
-                great_work_components: &some
+                city_great_works: &some
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal()
@@ -392,15 +384,32 @@ fn region_unit_table_rejects_invalid_inputs() {
             great_works: &gws,
             graph: UnitGraphInput {
                 city_components: &one,
-                great_work_components: &empty_works
+                city_great_works: &empty_links
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal()
         }),
         Err(UnitPlanError::GraphLength {
-            field: "great_work_components",
+            field: "city_great_works",
             expected: 1,
             actual: 0
+        })
+    ));
+    assert!(matches!(
+        region_unit_table(&RegionUnitInputs {
+            cities: &cities_one,
+            great_works: &gws,
+            graph: UnitGraphInput {
+                city_components: &one,
+                city_great_works: &missing_work
+            },
+            road_elevation: -846.0,
+            options: UnitOptions::minimal()
+        }),
+        Err(UnitPlanError::GreatWorkOutOfRange {
+            city: 0,
+            index: 1,
+            great_works: 1
         })
     ));
     let zero_city = [RegionCityPlacement {
@@ -417,7 +426,7 @@ fn region_unit_table_rejects_invalid_inputs() {
             great_works: &[],
             graph: UnitGraphInput {
                 city_components: &[0],
-                great_work_components: &[]
+                city_great_works: &[None]
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal()
@@ -438,7 +447,7 @@ fn region_unit_table_rejects_invalid_inputs() {
             great_works: &zero_work,
             graph: UnitGraphInput {
                 city_components: &[0],
-                great_work_components: &[Some(0)]
+                city_great_works: &[Some(0)]
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal()
@@ -463,7 +472,7 @@ fn region_unit_table_rejects_invalid_inputs() {
             great_works: &gws,
             graph: UnitGraphInput {
                 city_components: &[0],
-                great_work_components: &[Some(0)]
+                city_great_works: &[Some(0)]
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal()

@@ -18,6 +18,9 @@
 //!   saved city already has, the whole region keeps its links: no city gets new ones and the region
 //!   gets no new pair markers. One city must not hold two links of one type or two links to one
 //!   city, and both cities of a pair must use the same link id.
+//! - **Great Works links**: a city saved with more Great-Works links (`0x8C214A11`) than the baseline
+//!   keeps them, because removing units from a played city is not proven to load. Only a full reset
+//!   or a new region links it to its one Great Work.
 //! - **Deposit masks**: coal/ore/oil/water maps ([`DEPOSIT_MAP_IDS`]) are tracked as opt-in
 //!   changes whose default is `true` for fresh/unplayed cities and `false` for played cities.
 //! - **Blocking changes**: dimension changes (for example `4 km -> 8 km`) or missing/unreadable
@@ -52,8 +55,8 @@ use simoder_formats::{FormatError, reject_reparse_or_symlink, write_atomic};
 use thiserror::Error;
 
 /// Current Schema 4 synthesis revision emitted by this build (`4` = XOR trade-link
-/// ids, pair markers for every connected pair, highway junction).
-pub const REGION_UPGRADE_SYNTHESIS_VERSION: u32 = 4;
+/// ids, pair markers for every connected pair, highway junction; `5` = one Great Work per city).
+pub const REGION_UPGRADE_SYNTHESIS_VERSION: u32 = 5;
 
 /// Contract string stored in the region upgrade sidecar ledger.
 pub const REGION_UPGRADE_SCHEMA_CONTRACT: &str = "schema4.v1";
@@ -272,6 +275,7 @@ pub fn plan_region_upgrade(
     let mut cities = Vec::new();
     let mut keep_older_links = false;
     let mut missing_junction_cities: Vec<(u32, String)> = Vec::new();
+    let mut extra_great_work_link_cities: Vec<(u32, String)> = Vec::new();
 
     for (&site_uid, (city_name, baseline_bytes)) in baseline_city_states {
         let base_layout = city_state_layout(baseline_bytes)?;
@@ -348,6 +352,11 @@ pub fn plan_region_upgrade(
             {
                 missing_junction_cities.push((site_uid, city_name.clone()));
             }
+            if site_uid != 0
+                && great_work_link_count(&saved_bytes)? > great_work_link_count(baseline_bytes)?
+            {
+                extra_great_work_link_cities.push((site_uid, city_name.clone()));
+            }
             (diff.missing, diff.slot_remap)
         } else {
             (Vec::new(), BTreeMap::new())
@@ -411,6 +420,16 @@ pub fn plan_region_upgrade(
             kind: "highway-junction-requires-full-reset".to_owned(),
             summary: format!(
                 "city '{city_name}' ({site_uid}): missing highway junction (0xCDC29DB0); adding it to a saved city requires a full reset"
+            ),
+        });
+    }
+    for (site_uid, city_name) in extra_great_work_link_cities {
+        safe_changes.push(PlannedChange {
+            severity: ChangeSeverity::Safe,
+            city_uid: Some(site_uid),
+            kind: "great-works-links-require-full-reset".to_owned(),
+            summary: format!(
+                "city '{city_name}' ({site_uid}): linked to several Great Works, so only one of them can open; linking it to its own Great Work requires a full reset"
             ),
         });
     }
@@ -549,13 +568,15 @@ pub fn apply_region_upgrade(
         patched_cities.push(site_uid);
     }
 
-    let incomplete_v4 = plan.safe_changes.iter().any(|change| {
+    let incomplete = plan.safe_changes.iter().any(|change| {
         matches!(
             change.kind.as_str(),
-            "older-trade-links-kept" | "highway-junction-requires-full-reset"
+            "older-trade-links-kept"
+                | "highway-junction-requires-full-reset"
+                | "great-works-links-require-full-reset"
         )
     });
-    let synthesis_version = if incomplete_v4 {
+    let synthesis_version = if incomplete {
         plan.ledger_synthesis_version
             .unwrap_or(0)
             .min(REGION_UPGRADE_SYNTHESIS_VERSION - 1)
@@ -904,6 +925,14 @@ fn repeats_saved_trade_unit(
             }
         })
     }))
+}
+
+/// Number of city-side Great-Works link units (`0x8C214A11`) in a state.
+fn great_work_link_count(state: &[u8]) -> Result<usize, CityStateError> {
+    Ok(extract_raw_unit_records(state)?
+        .iter()
+        .filter(|unit| unit.id == REGION_UNIT_GREAT_WORK_LINK_ID)
+        .count())
 }
 
 /// Read the uid word (offset `8..12`) of one raw unit record.

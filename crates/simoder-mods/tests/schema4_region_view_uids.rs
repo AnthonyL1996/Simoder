@@ -253,8 +253,8 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
     let region_table = state_units(region_state);
     assert_eq!(
         region_table.table.units.len(),
-        44,
-        "5 anchors + 3 GW sites + 6 GW aux + 10 plot aux + 20 pair markers"
+        38,
+        "5 anchors + 3 GW sites + 10 plot aux + 20 pair markers; no road reaches a GW"
     );
     // Plot anchors carry the city uid, the 22 retail anchor bins and the city's region-view plot
     // scale (a 2 km anchor keeps retail flags 14 / no scale); no cluster marker family
@@ -340,7 +340,7 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
             [x as f32, y as f32, expected_z],
             "{name}: anchor z is the region-terrain plot-anchor cell"
         );
-        let south_slot = 14 + 2 * anchor_slot;
+        let south_slot = 8 + 2 * anchor_slot;
         let north_slot = south_slot + 1;
         assert_eq!(region_table.table.units[south_slot].id, SOUTH_PLOT_AUX_ID);
         assert_eq!(region_table.table.units[north_slot].id, NORTH_PLOT_AUX_ID);
@@ -389,8 +389,8 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
             .iter()
             .filter(|unit| unit.id == GREAT_WORK_AUX_ID)
             .count(),
-        6,
-        "two GW aux per Great Work"
+        0,
+        "a GW without a road gets no aux"
     );
 }
 

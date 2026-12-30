@@ -8,10 +8,10 @@ fn city_unit_table_core_hub_conflict_links_and_markers() {
     let cities = cities(&[(0.0, 0.0), (8192.0, 0.0), (16384.0, 0.0)]);
     let gws = works(&[(8192.0, 4096.0)]);
     let city_components = [0usize, 0, 0];
-    let work_components = [Some(0usize)];
+    let city_great_works = [Some(0usize); 3];
     let graph = UnitGraphInput {
         city_components: &city_components,
-        great_work_components: &work_components,
+        city_great_works: &city_great_works,
     };
     let elevation = -846.0_f32;
     let tangent = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
@@ -275,7 +275,7 @@ fn city_unit_table_rejects_invalid_inputs() {
     let gws = works(&[(0.0, 0.0)]);
     let graph = UnitGraphInput {
         city_components: &[0, 0],
-        great_work_components: &[Some(0)],
+        city_great_works: &[Some(0), None],
     };
     let base = |city_index: usize| CityUnitInputs {
         city_index,
@@ -326,7 +326,7 @@ fn city_unit_table_rejects_invalid_inputs() {
     let bad_components = [0usize];
     input.graph = UnitGraphInput {
         city_components: &bad_components,
-        great_work_components: &[Some(0)],
+        city_great_works: &[Some(0), None],
     };
     assert!(matches!(
         city_unit_table(&input),
@@ -353,7 +353,7 @@ fn city_unit_table_rejects_invalid_inputs() {
         great_works: &empty_gws,
         graph: UnitGraphInput {
             city_components: &[],
-            great_work_components: &[],
+            city_great_works: &[],
         },
         road_elevation: -846.0,
         portal_position: [0.0, 0.0, -846.0],
@@ -398,7 +398,7 @@ fn isolated_city_binds_own_hub_and_emits_no_trade_links() {
     let city_components = [0usize, 1, 0, 0, 0, 0];
     let graph = UnitGraphInput {
         city_components: &city_components,
-        great_work_components: &[],
+        city_great_works: &[None; 6],
     };
     let inputs = |city_index: usize, options: UnitOptions| CityUnitInputs {
         city_index,
@@ -466,7 +466,7 @@ fn ten_city_multicomponent_region_never_duplicates_trade_link_ids() {
         great_works: &[],
         graph: UnitGraphInput {
             city_components: &components,
-            great_work_components: &[],
+            city_great_works: &[None; 10],
         },
         road_elevation: -846.0,
         portal_position: [0.0, 4096.0, -846.0],
@@ -501,7 +501,7 @@ fn site_uids_outside_i32_site_bin_range_are_rejected() {
             great_works: &[],
             graph: UnitGraphInput {
                 city_components: &[0],
-                great_work_components: &[],
+                city_great_works: &[None],
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal(),
@@ -524,7 +524,7 @@ fn site_uids_outside_i32_site_bin_range_are_rejected() {
             great_works: &over_work,
             graph: UnitGraphInput {
                 city_components: &[0],
-                great_work_components: &[Some(0)],
+                city_great_works: &[Some(0)],
             },
             road_elevation: -846.0,
             options: UnitOptions::minimal(),

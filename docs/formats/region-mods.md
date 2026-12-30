@@ -833,8 +833,8 @@ Families:
   identity rotation, flags 14, ctrl `[0,0,0xFFFFFFFF,0]` and 22 retail bins — four deposit claim
   ratings, `0xEAFB3FE5 = 0`, 17 fixed values; two plot auxiliaries per city, `0x752D7FDD` at
   `[x, y - 4000, anchor_z + 800]` and `0x133D5E11` at `[x, y + 4000, anchor_z + 800]`, flags 14,
-  ctrl `[0,0,0xFFFFFFFF,3]`, connected to their anchor; one `0x0EAA3965` Great Works site + two
-  `0xDA9FC2BA` support units per slot; two Tier R2 `0x98222E38..3F` pair markers
+  ctrl `[0,0,0xFFFFFFFF,3]`, connected to their anchor; one `0x0EAA3965` Great Works site per
+  slot + one `0xDA9FC2BA` support unit per city linked to it; two Tier R2 `0x98222E38..3F` pair markers
   per road-connected city pair, see [Trade links](#trade-links-between-cities)), connected by slot; `next_uid = max(uid) + 1`; on
   the mount path the non-site internal uids come from the region slot's reserved block, see
   [Allocation](#allocation-slots-environments-uids-box-slots)).
@@ -1242,10 +1242,10 @@ city state carries the whole network shifted by `-city origin`), `RegionRoads` p
 (Regional Tier R1 plot anchors + plot auxiliaries + Great Works site/support units, plus core city
 units; `plan_region`/mount select `UnitOptions::full()`, which adds the
 Tier R2 pair markers and Tier C2 other-city trade links; `UnitOptions::minimal()` leaves them out). Great Works centres attach to the road component when
-within 512 m; every declared slot gets a regional `0x0EAA3965` site unit and two `0xDA9FC2BA`
-support units (unattached slots get no marker links), and every city unit table carries a
-`0x32324E80` proxy for every slot plus a `0x8C214A11` link only for slots attached to that city's
-component; connectivity, edge-marker links and trade rows exist only for attached slots. Authored
+within 512 m; every declared slot gets a regional `0x0EAA3965` site unit, and every city unit table
+carries a `0x32324E80` proxy for every slot. A city is linked to **one** slot (see
+[Great Works](#great-works-mapgreatworks)): one `0x8C214A11` link in its own unit table, one
+`0xDA9FC2BA` support unit in the region table. Connectivity, links and trade rows exist only for attached slots. Authored
 roads require explicit vertices at every junction because EGB welds shared vertices only (see
 below).
 
@@ -1479,6 +1479,12 @@ regionGroup = "greatWorkConnected"  # auto: "greatWorkConnected" (default) | "al
   (`great_work_component == None`), has no trade rows and does not appear in connectivity. A slot
   therefore never needs its own road endpoint; a road through/beside it attaches it (Caspiar slots
   sit 101–119 m from a road node).
+- **Great Work of a city:** a city is linked to the attached slot nearest to its portal along the
+  roads; on equal distance to the slot declared first (`great_work_of_city`). A slot that is not the
+  nearest one to any city gets no city and can't be opened in the region view. An explicit
+  `[[trade.greatWorkLinks]]` that lists the city decides instead; if several do, the first slot in
+  declaration order gets the unit link. The original regions link each city to one slot at most, and the
+  region view opens the panel only for the first linked one.
 - **Edge markers and external access:** a component is **external** when at least one marker
   attaches to it. Authored `[[edgeMarkers]]` must lie in the outer border band — `|x| >= 0.96 *
   regionWidth/2` or `|y| >= 0.96 * regionHeight/2` (`EDGE_MARKER_BORDER_FRACTION = 0.96`; for
@@ -1513,7 +1519,8 @@ regionGroup = "greatWorkConnected"  # auto: "greatWorkConnected" (default) | "al
   `city_reaches_great_work(city, index)`, `great_work_reaches_city`,
   `great_work_reaches_great_work`, `city_reaches_external(city)`,
   `great_work_reaches_external(index)`, `connected_cities_of_great_work(index)`,
-  `great_works_reachable_from(city)`, `cities_reachable_from(city)` and
+  `great_works_reachable_from(city)`, `great_work_of_city(city)`, `cities_of_great_work(index)`,
+  `cities_reachable_from(city)` and
   `reachable_city_pairs()`. `ConnectivityComponent` lists `roads`, `cities`,
   `great_works` and `has_external`. `RegionRoads` also exposes `roads`
   (`RegionRoad { id, class, points, order, z_meters }`), `rail` (`RegionRail { id, class, points,
@@ -1564,8 +1571,8 @@ per-city region link; `0xB1111112`…`0xB8888882` pairwise `B1..B8`; `0xDDDDDDD2
   "connected"` default = road-reachable city pairs only; `pairScope = "all"` = every city pair,
   Vanilla Caspiar's all-pairs table) grouped by round `r = i XOR j` over 0-based city indices
   (`r > 8` folds into `B8`; six cities reproduce Caspiar's grouping exactly — `B1` =
-  adjacent pairs, `B2..B7` cross pairs); `DDDD` rows for each Great Work over its
-  road-connected cities only; `EEEE` rows over `regionGroup` cities
+  adjacent pairs, `B2..B7` cross pairs); `DDDD` rows for each Great Work over the
+  cities linked to it (the nearest one by road, so one per city); `EEEE` rows over `regionGroup` cities
   (`greatWorkConnected` default = cities connected to at least one Great Work, `all`, or
   `none`).
 - **`explicit`**: `selfSites` (default all cities, `CCCC` rows), `regionSites` (default all
@@ -1578,7 +1585,7 @@ rows use the allocation-owned slot uid (`SynthesisBinding::great_work_uids`). Th
 the allocation authoritative: default low box uids start at `REGION_VIEW_BOX_UID_BASE = 1026`,
   legacy high pins keep `0x534D0000+`, and mods never read retail uids.
 
-Deterministic emission order: first rows = self (city order) → `D` (Great Work order, connected
+Deterministic emission order: first rows = self (city order) → `D` (Great Work order, linked
 cities in city order) → `A` (city order) → `B` (pair-group order, pair order, first then second)
 → `E` (group order, city order); second rows grouped by city order and sorted by trade id
 ascending (`0x2` self-special, `AAAA`, `B1..B8`, `CCCC`, `DDDD`, `EEEE`). Every self
@@ -1588,7 +1595,7 @@ city)`. **Explicit mode is normalized to this same order** regardless of author 
 pairs normalized to city order and sorted by city rank; `D` links in Great Work order with cities
 in city order (multiple links for one slot merge); `E` groups with cities in city order and groups
 sorted lexicographically by city-rank sequence.
-Deterministic emission order: first rows = self (city order) → `D` (Great Work order, connected
+Deterministic emission order: first rows = self (city order) → `D` (Great Work order, linked
 cities in city order) → `A` (city order) → `B` (pair-group order, pair order, first then second)
 → `E` (group order, city order); second rows grouped by city order and sorted by trade id
 ascending (`0x2` self-special, `AAAA`, `B1..B8`, `CCCC`, `DDDD`, `EEEE`). Every self
@@ -1598,7 +1605,7 @@ city)`.
 Row validation (`validate_trade_rows`, public; runs on every built table and usable by the offline
 verifier): first rows `lookupUID == outUID`, known trade id, `targetSite` a city; non-GW
 `outUID`s unique; `DDDD` rows only for a Great Work slot and a city road-connected to it
-(multiple `DDDD` first rows share the slot uid, one per connected city, as in Vanilla); second
+(multiple `DDDD` first rows share the slot uid, one per linked city, as in Vanilla); second
 rows `sourceSite == last field`, known trade ids, `(outUID, outTradeID)` resolves to a first row
 (`DDDD` resolves to the slot row for the source city; `inTradeID = 2` self rows resolve to the
 `CCCC` self row for the source), and `(sourceSite, inTradeID)` resolves to a first-row target
@@ -1625,7 +1632,7 @@ rows; E covers 5 cities).
 
 - **EGB synthesis is wired when roads are authored** (`plan_region`/`plan_city`): the region state
   carries the authored EcoPathSet v6 transport network (roads, rail and waterways) in region
-  coordinates plus the regional unit table (Great Works site/support units for every slot, cluster
+  coordinates plus the regional unit table (a Great Works site unit for every slot, a support unit for every linked city, cluster
   plot anchors with 22 retail bins and two plot auxiliaries per city; Tier R1), and each synthesized
   city state carries the whole network translated by
   `-city origin` plus the city unit table (city boxes, Great Works proxies/links, trading hub, road

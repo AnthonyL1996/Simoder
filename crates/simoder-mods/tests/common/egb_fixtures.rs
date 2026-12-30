@@ -253,6 +253,7 @@ pub fn fixture_a(options: UnitOptions) -> RegionalEgbInput {
         connectivity: ConnectivitySummary {
             city_components: vec![0, 0, 1, 1, 2, 2],
             great_work_components: vec![Some(1), Some(2)],
+            city_great_works: vec![None, None, Some(0), Some(0), Some(1), Some(1)],
             city_reaches_external: vec![true; 6],
             great_work_reaches_external: vec![true; 2],
         },
@@ -297,6 +298,7 @@ pub fn fixture_b(options: UnitOptions) -> RegionalEgbInput {
         connectivity: ConnectivitySummary {
             city_components: vec![0; 6],
             great_work_components: vec![Some(0); 3],
+            city_great_works: vec![Some(0), Some(1), Some(2), Some(0), Some(1), Some(2)],
             city_reaches_external: vec![true; 6],
             great_work_reaches_external: vec![true; 3],
         },

@@ -214,6 +214,7 @@ pub struct RegionConnectivity {
     city_order: Vec<String>,
     city_components: BTreeMap<String, usize>,
     great_work_components: Vec<Option<usize>>,
+    city_great_works: BTreeMap<String, usize>,
 }
 
 impl RegionConnectivity {
@@ -241,6 +242,25 @@ impl RegionConnectivity {
     /// [`GREAT_WORK_ROAD_TOLERANCE_METERS`].
     pub fn great_work_component(&self, index: usize) -> Option<usize> {
         self.great_work_components.get(index).copied().flatten()
+    }
+
+    /// The one Great Work slot `city` is linked to: the nearest one along the roads from the city's
+    /// portal (the earlier slot on equal distance), or `None` when no slot is road-connected.
+    ///
+    /// Retail links each city to at most one Great Work, and the region view opens the panel of the
+    /// first linked site only.
+    pub fn great_work_of_city(&self, city: &str) -> Option<usize> {
+        self.city_great_works.get(city).copied()
+    }
+
+    /// Cities in region city order whose own Great Work ([`Self::great_work_of_city`]) is slot
+    /// `great_work`.
+    pub fn cities_of_great_work(&self, great_work: usize) -> Vec<String> {
+        self.city_order
+            .iter()
+            .filter(|city| self.great_work_of_city(city) == Some(great_work))
+            .cloned()
+            .collect()
     }
 
     /// Whether two cities are road-connected (same component). A city reaches itself when attached.
@@ -739,20 +759,22 @@ pub(super) fn validate_road_network(
 
     // Great Work attachment: centre within tolerance of the road graph.
     let mut great_work_components: Vec<Option<usize>> = Vec::with_capacity(great_works.len());
+    let mut great_work_roads: Vec<Option<NearestRoad>> = Vec::with_capacity(great_works.len());
     for great_work in great_works {
         let Some(nearest) = graph.nearest(great_work.x_meters, great_work.y_meters) else {
             great_work_components.push(None);
+            great_work_roads.push(None);
             continue;
         };
-        if nearest.distance <= GREAT_WORK_ROAD_TOLERANCE_METERS + GEOMETRY_EPSILON {
-            great_work_components.push(Some(nearest.component));
-        } else {
-            great_work_components.push(None);
-        }
+        let attached = (nearest.distance <= GREAT_WORK_ROAD_TOLERANCE_METERS + GEOMETRY_EPSILON)
+            .then_some(nearest);
+        great_work_components.push(attached.map(|road| road.component));
+        great_work_roads.push(attached);
     }
 
     // Per-site attachment components.
     let mut city_components: BTreeMap<String, usize> = BTreeMap::new();
+    let mut city_great_works: BTreeMap<String, usize> = BTreeMap::new();
     for portal in &portals {
         let Some(nearest) = graph.nearest_attachable(portal.x_meters, portal.y_meters) else {
             return Err(Schema4Error::new(
@@ -765,6 +787,9 @@ pub(super) fn validate_road_network(
             ));
         };
         city_components.insert(portal.city.clone(), nearest.component);
+        if let Some(great_work) = graph.nearest_by_road(&nearest, &great_work_roads) {
+            city_great_works.insert(portal.city.clone(), great_work);
+        }
     }
     let external_components: BTreeSet<usize> = marker_components.iter().copied().collect();
     let mut components: Vec<ConnectivityComponent> = (0..graph.component_count())
@@ -804,6 +829,7 @@ pub(super) fn validate_road_network(
         city_order: city_centres.iter().map(|(name, ..)| name.clone()).collect(),
         city_components,
         great_work_components,
+        city_great_works,
     };
 
     Ok(Some(RegionRoads {
@@ -864,6 +890,8 @@ struct NearestRoad {
     component: usize,
     /// Road index (declaration order) of the segment carrying the nearest point.
     road: usize,
+    /// Segment index carrying the nearest point.
+    segment: usize,
 }
 
 /// Planarised road graph: segments, nodes, edges and connected components.
@@ -873,6 +901,10 @@ struct RoadGraph {
     component_count: usize,
     road_components: Vec<usize>,
     node_components: BTreeMap<(i64, i64), usize>,
+    /// Graph nodes along each segment, in order from its first to its last point.
+    segment_nodes: Vec<Vec<(usize, [f64; 2])>>,
+    /// Neighbours and edge lengths in metres per graph node.
+    neighbours: Vec<Vec<(usize, f64)>>,
 }
 
 impl RoadGraph {
@@ -936,7 +968,7 @@ impl RoadGraph {
         let mut node_count = 0_usize;
         let mut parent: Vec<usize> = Vec::new();
         let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
-        let mut segment_first_node: Vec<usize> = Vec::with_capacity(segments.len());
+        let mut segment_nodes: Vec<Vec<(usize, [f64; 2])>> = Vec::with_capacity(segments.len());
         for segment_splits in splits.iter_mut() {
             segment_splits.sort_by(|left, right| {
                 left.0
@@ -967,13 +999,27 @@ impl RoadGraph {
                 });
                 node_ids.push(id);
             }
-            segment_first_node.push(node_ids[0]);
             for pair in node_ids.windows(2) {
                 let (left, right) = (pair[0], pair[1]);
                 if left == right {
                     continue;
                 }
                 edges.insert((left.min(right), left.max(right)));
+            }
+            segment_nodes.push(
+                node_ids
+                    .into_iter()
+                    .zip(merged.iter().map(|(_, point, _)| *point))
+                    .collect(),
+            );
+        }
+        let mut neighbours: Vec<Vec<(usize, f64)>> = vec![Vec::new(); node_count];
+        for nodes in &segment_nodes {
+            for pair in nodes.windows(2) {
+                let ((left, left_point), (right, right_point)) = (pair[0], pair[1]);
+                let length = distance(left_point, right_point);
+                neighbours[left].push((right, length));
+                neighbours[right].push((left, length));
             }
         }
         for (left, right) in &edges {
@@ -996,9 +1042,9 @@ impl RoadGraph {
             .iter()
             .map(|(key, id)| (*key, root_to_component[&find(&mut parent, *id)]))
             .collect();
-        let segment_components: Vec<usize> = segment_first_node
+        let segment_components: Vec<usize> = segment_nodes
             .iter()
-            .map(|node| root_to_component[&find(&mut parent, *node)])
+            .map(|nodes| root_to_component[&find(&mut parent, nodes[0].0)])
             .collect();
         let mut road_components = vec![0_usize; roads.len()];
         let mut seen_road = vec![false; roads.len()];
@@ -1014,7 +1060,70 @@ impl RoadGraph {
             component_count: unique_roots.len(),
             road_components,
             node_components,
+            segment_nodes,
+            neighbours,
         })
+    }
+
+    /// Index of the target nearest to `from` along the roads, among targets in the same component.
+    /// Equal distances resolve to the earlier target; `None` targets are skipped.
+    fn nearest_by_road(
+        &self,
+        from: &NearestRoad,
+        targets: &[Option<NearestRoad>],
+    ) -> Option<usize> {
+        let reachable: Vec<(usize, &NearestRoad)> = targets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, target)| Some((index, target.as_ref()?)))
+            .filter(|(_, target)| target.component == from.component)
+            .collect();
+        if reachable.len() < 2 {
+            return reachable.first().map(|(index, _)| *index);
+        }
+        let node_distances = self.node_distances(from);
+        let mut best: Option<(f64, usize)> = None;
+        for (index, target) in reachable {
+            let mut length = self.segment_nodes[target.segment]
+                .iter()
+                .map(|(node, point)| node_distances[*node] + distance(*point, target.point))
+                .fold(f64::INFINITY, f64::min);
+            if target.segment == from.segment {
+                length = length.min(distance(from.point, target.point));
+            }
+            if best.is_none_or(|(best_length, _)| length < best_length - GEOMETRY_EPSILON) {
+                best = Some((length, index));
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
+    /// Shortest road distance in metres from `from` to every graph node (Dijkstra); infinite for
+    /// nodes of other components.
+    fn node_distances(&self, from: &NearestRoad) -> Vec<f64> {
+        let mut distances = vec![f64::INFINITY; self.neighbours.len()];
+        let mut open: BTreeSet<(u64, usize)> = BTreeSet::new();
+        // Finite non-negative f64 values order the same as their bit patterns.
+        for (node, point) in &self.segment_nodes[from.segment] {
+            let length = distance(from.point, *point);
+            if length < distances[*node] {
+                distances[*node] = length;
+                open.insert((length.to_bits(), *node));
+            }
+        }
+        while let Some((bits, node)) = open.pop_first() {
+            let length = f64::from_bits(bits);
+            if length > distances[node] {
+                continue;
+            }
+            for &(next, step) in &self.neighbours[node] {
+                if length + step < distances[next] {
+                    distances[next] = length + step;
+                    open.insert(((length + step).to_bits(), next));
+                }
+            }
+        }
+        distances
     }
 
     /// Number of connected components.
@@ -1069,8 +1178,14 @@ impl RoadGraph {
             point,
             component: self.segment_components[index],
             road: self.segments[index].road,
+            segment: index,
         })
     }
+}
+
+/// Straight distance between two points in metres.
+fn distance(from: [f64; 2], to: [f64; 2]) -> f64 {
+    (from[0] - to[0]).hypot(from[1] - to[1])
 }
 
 /// Stable union-find: the root is always the smallest node id in the set.

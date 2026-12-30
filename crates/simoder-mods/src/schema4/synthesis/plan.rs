@@ -21,7 +21,7 @@ use crate::schema4::{ClaimRatings, DepositKind, RETAIL_MAX_CLAIM_RATING};
 
 use super::city_image::{cover_city_zoom, derive_city_zoom};
 use super::{CitySource, RegionSource};
-use crate::schema4::RegionMap;
+use crate::schema4::{RegionConnectivity, RegionMap, RegionMapGreatWork, RegionTradeRoutes};
 
 use super::*;
 
@@ -717,6 +717,26 @@ fn is_confluence_shape(
         && great_work_uids.len() == 1
 }
 
+/// Great-Work index `city` is linked to in the unit tables: the first one whose explicit
+/// `[[trade.greatWorkLinks]]` lists the city, otherwise the nearest one by road
+/// ([`RegionConnectivity::great_work_of_city`]).
+fn great_work_of_city(
+    city: &str,
+    trade_routes: Option<&RegionTradeRoutes>,
+    great_works: &[RegionMapGreatWork],
+    connectivity: &RegionConnectivity,
+) -> Option<usize> {
+    trade_routes
+        .and_then(|spec| {
+            great_works.iter().position(|work| {
+                spec.great_work_links
+                    .iter()
+                    .any(|link| link.work == work.id && link.cities.iter().any(|name| name == city))
+            })
+        })
+        .or_else(|| connectivity.great_work_of_city(city))
+}
+
 fn regional_egb_for(
     region: &RegionSource,
     bound: &[&super::CityBinding],
@@ -887,6 +907,18 @@ fn regional_egb_for(
         city_components,
         great_work_components: (0..map.great_works.len())
             .map(|index| roads.connectivity.great_work_component(index))
+            .collect(),
+        city_great_works: region
+            .cities
+            .iter()
+            .map(|city| {
+                great_work_of_city(
+                    &city.name,
+                    region.trade_routes.as_ref(),
+                    &map.great_works,
+                    &roads.connectivity,
+                )
+            })
             .collect(),
         city_reaches_external: region
             .cities

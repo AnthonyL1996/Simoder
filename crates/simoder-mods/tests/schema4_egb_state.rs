@@ -327,11 +327,12 @@ fn connectivity_cross_check_accepts_relabelled_and_cityless_great_work_component
     let mut cityless = fixture_a(UnitOptions::minimal());
     cityless.roads[1].points = vec![[6144.0, 0.0], [6144.0, 12288.0], [6144.0, 16384.0]];
     cityless.connectivity.great_work_components = vec![Some(3), Some(2)];
+    cityless.connectivity.city_great_works = vec![None, None, None, None, Some(1), Some(1)];
     cityless.connectivity.great_work_reaches_external = vec![false, true];
     let output = build_regional_egb(&cityless).unwrap();
     let table = UnitTable::parse(&output.region.unit_table).unwrap();
-    // 6 anchors + 2 GW sites + 4 GW aux + 12 plot aux = 24 units.
-    assert_eq!(table.units.len(), 24);
+    // 6 anchors + 2 GW sites + 2 GW aux + 12 plot aux = 22 units; GW0 keeps its two uids unused.
+    assert_eq!(table.units.len(), 22);
     assert_eq!(table.next_uid(), 0x534D_0018);
     assert_eq!(
         table.units.iter().map(|unit| unit.id).collect::<Vec<_>>(),
@@ -343,8 +344,6 @@ fn connectivity_cross_check_accepts_relabelled_and_cityless_great_work_component
             0x8C9C_3F0F,
             0x8C9C_3F0F,
             0x0EAA_3965,
-            0xDA9F_C2BA,
-            0xDA9F_C2BA,
             0x0EAA_3965,
             0xDA9F_C2BA,
             0xDA9F_C2BA,
@@ -363,27 +362,25 @@ fn connectivity_cross_check_accepts_relabelled_and_cityless_great_work_component
         ]
     );
     // A1/A2 and B1/B2 now have no Great Work in their component; C1/C2 keep GW1.
-    // Slots: anchors 0..5, GW0 (6,7,8), GW1 (9,10,11), plot aux 12..23.
-    assert_eq!(table.units[0].connections, vec![12, 13]);
-    assert_eq!(table.units[1].connections, vec![14, 15]);
-    assert_eq!(table.units[2].connections, vec![16, 17]);
-    assert_eq!(table.units[3].connections, vec![18, 19]);
-    assert_eq!(table.units[4].connections, vec![9, 10, 11, 20, 21]);
-    assert_eq!(table.units[5].connections, vec![9, 10, 11, 22, 23]);
-    // GW0 (slot 6) has no anchors in its component: [DA9a, DA9b]; DA9 conns are [GW].
-    assert_eq!(table.units[6].connections, vec![7, 8]);
-    assert_eq!(table.units[7].connections, vec![6]);
-    assert_eq!(table.units[8].connections, vec![6]);
-    assert_eq!(table.units[9].connections, vec![10, 4, 11, 5]);
-    assert_eq!(table.units[10].connections, vec![4, 9]);
-    assert_eq!(table.units[11].connections, vec![5, 9]);
+    // Slots: anchors 0..5, GW0 6, GW1 (7,8,9), plot aux 10..21.
+    assert_eq!(table.units[0].connections, vec![10, 11]);
+    assert_eq!(table.units[1].connections, vec![12, 13]);
+    assert_eq!(table.units[2].connections, vec![14, 15]);
+    assert_eq!(table.units[3].connections, vec![16, 17]);
+    assert_eq!(table.units[4].connections, vec![7, 8, 18, 19]);
+    assert_eq!(table.units[5].connections, vec![7, 9, 20, 21]);
+    // No city is linked to GW0 (slot 6), so it has no aux units.
+    assert!(table.units[6].connections.is_empty());
+    assert_eq!(table.units[7].connections, vec![8, 4, 9, 5]);
+    assert_eq!(table.units[8].connections, vec![4, 7]);
+    assert_eq!(table.units[9].connections, vec![5, 7]);
     for (city_index, slots) in [
-        (0usize, 12usize),
-        (1, 14),
-        (2, 16),
-        (3, 18),
-        (4, 20),
-        (5, 22),
+        (0usize, 10usize),
+        (1, 12),
+        (2, 14),
+        (3, 16),
+        (4, 18),
+        (5, 20),
     ] {
         assert_eq!(table.units[slots].connections, vec![city_index as u32]);
         assert_eq!(table.units[slots + 1].connections, vec![city_index as u32]);
@@ -570,6 +567,7 @@ fn facade_rejects_invalid_inputs() {
         connectivity: ConnectivitySummary {
             city_components: vec![0],
             great_work_components: Vec::new(),
+            city_great_works: vec![None],
             city_reaches_external: vec![false],
             great_work_reaches_external: Vec::new(),
         },
@@ -619,6 +617,7 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
         connectivity: ConnectivitySummary {
             city_components: vec![0],
             great_work_components: Vec::new(),
+            city_great_works: vec![None],
             city_reaches_external: vec![false],
             great_work_reaches_external: Vec::new(),
         },
@@ -691,10 +690,7 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     entry.roads = vec![
         road(RoadClass::CitySpur, &[[0.0, 0.0], [0.0, -2400.0]]),
         road(RoadClass::Stub, &[[0.0, -2400.0], [0.0, -2528.0]]),
-        road(
-            RoadClass::Highway,
-            &[[-9000.0, -2528.0], [0.0, -2528.0]],
-        ),
+        road(RoadClass::Highway, &[[-9000.0, -2528.0], [0.0, -2528.0]]),
     ];
     entry.portals[0].y_meters = -2400.0;
     let output = build_regional_egb(&entry).expect("city behind an entry node builds EGB");
@@ -745,6 +741,7 @@ fn synthesized_short_road_fails_closed_but_region_path_set_keeps_the_roads() {
         connectivity: ConnectivitySummary {
             city_components: vec![0],
             great_work_components: Vec::new(),
+            city_great_works: vec![None],
             city_reaches_external: vec![false],
             great_work_reaches_external: Vec::new(),
         },

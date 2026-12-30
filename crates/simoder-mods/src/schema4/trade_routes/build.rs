@@ -197,8 +197,8 @@ pub fn build_trade_table(
             pair_groups = rounds.into_iter().collect();
             if let Some(connectivity) = connectivity {
                 for great_work_index in 0..great_works.len() {
-                    let connected_names =
-                        connectivity.connected_cities_of_great_work(great_work_index);
+                    // Like retail, a city trades with its own Great Work only.
+                    let connected_names = connectivity.cities_of_great_work(great_work_index);
                     let connected: Vec<&str> = sites
                         .city_order
                         .iter()

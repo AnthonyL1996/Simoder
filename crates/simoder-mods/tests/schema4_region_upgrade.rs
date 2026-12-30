@@ -12,8 +12,9 @@ use simoder_formats::region_city_state::{
     state_unit_summaries,
 };
 use simoder_mods::schema4::region_upgrade::{
-    ChangeSeverity, FullResetConsent, REGION_UPGRADE_BACKUP_DIR, RegionUpgradeError,
-    RegionUpgradeOptions, apply_region_full_reset, apply_region_upgrade, plan_region_upgrade,
+    ChangeSeverity, FullResetConsent, REGION_UPGRADE_BACKUP_DIR,
+    REGION_UPGRADE_SYNTHESIS_VERSION, RegionUpgradeError, RegionUpgradeOptions,
+    apply_region_full_reset, apply_region_upgrade, plan_region_upgrade,
 };
 use tempfile::tempdir;
 
@@ -571,5 +572,47 @@ fn upgrade_matches_pair_marker_when_twin_precedes_anchor_in_connections() {
     assert!(
         plan.cities[0].missing_unit_ids.is_empty(),
         "reordered connections[] must still match existing pair markers"
+    );
+}
+
+#[test]
+fn a_city_linked_to_several_great_works_keeps_them_and_is_told_to_reset() {
+    let dir = tempdir().expect("tempdir");
+    let link = |slot: u32, site: i32| {
+        encode_unit_at(slot, 0x8C21_4A11, 300 + slot, [0.5, 0.5], Some(site), &[])
+    };
+    let saved = build_state(64, 50, 1, &[link(0, 1034), link(1, 1035)]);
+    let path = dir.path().join("1026").join("state_file_50_1000.egb");
+    write_gz(&path, &saved);
+    let extra = encode_unit_at(1, 0x4109_A3CE, 301, [0.5, 0.5], Some(1027), &[]);
+    let baseline = build_state(64, 0, 1, &[link(0, 1035), extra]);
+    let baseline = BTreeMap::from([(1026, ("city".to_owned(), baseline))]);
+    let plan = plan_region_upgrade(dir.path(), "example.map", "map", "digest", &baseline)
+        .expect("plan");
+    let told = |kind: &str| plan.safe_changes.iter().any(|change| change.kind == kind);
+    assert!(told("great-works-links-require-full-reset"));
+
+    apply_region_upgrade(
+        dir.path(),
+        &plan,
+        &baseline,
+        &RegionUpgradeOptions {
+            apply_deposit_masks: Some(false),
+        },
+    )
+    .expect("apply");
+    let links: Vec<_> = state_unit_summaries(&read_gz(&path))
+        .expect("summaries")
+        .iter()
+        .filter(|unit| unit.id == 0x8C21_4A11)
+        .map(|unit| unit.uid)
+        .collect();
+    assert_eq!(links, vec![300, 301], "played units stay");
+    let ledger = load_region_upgrade_ledger(dir.path())
+        .expect("load ledger")
+        .expect("present");
+    assert!(
+        ledger.synthesis_version < REGION_UPGRADE_SYNTHESIS_VERSION,
+        "the region stays known as not fully upgraded"
     );
 }

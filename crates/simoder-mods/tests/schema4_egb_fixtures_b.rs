@@ -106,21 +106,21 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
     assert_eq!(
         conns,
         vec![
-            vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-            vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18],
-            vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 19, 20],
-            vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 21, 22],
-            vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 23, 24],
-            vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 25, 26],
-            vec![7, 8, 0, 1, 2, 3, 4, 5],
+            vec![6, 7, 15, 16],
+            vec![9, 10, 17, 18],
+            vec![12, 13, 19, 20],
+            vec![6, 8, 21, 22],
+            vec![9, 11, 23, 24],
+            vec![12, 14, 25, 26],
+            vec![7, 0, 8, 3],
             vec![0, 6],
-            vec![1, 6],
-            vec![10, 11, 0, 1, 2, 3, 4, 5],
-            vec![0, 9],
+            vec![3, 6],
+            vec![10, 1, 11, 4],
             vec![1, 9],
-            vec![13, 14, 0, 1, 2, 3, 4, 5],
-            vec![0, 12],
-            vec![1, 12],
+            vec![4, 9],
+            vec![13, 2, 14, 5],
+            vec![2, 12],
+            vec![5, 12],
             vec![0],
             vec![0],
             vec![1],
@@ -158,12 +158,12 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
     for (city, own) in own_markers.iter_mut().enumerate() {
         own.sort_unstable();
         let connections = &full_table.units[city].connections;
-        assert_eq!(connections[..11], conns[city][..]);
-        let mut listed = connections[11..].to_vec();
+        assert_eq!(connections[..4], conns[city][..]);
+        let mut listed = connections[4..].to_vec();
         listed.sort_unstable();
         assert_eq!(&listed, own, "city {city} lists its own markers only");
     }
-    let attached_b: [&[usize]; 6] = [&[0, 1, 2]; 6];
+    let attached_b: [&[usize]; 6] = [&[0], &[1], &[2], &[0], &[1], &[2]];
     for city_index in 0..6 {
         let table = UnitTable::parse(
             &minimal.cities[city_index]
@@ -184,14 +184,14 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             None,
             &[0; 6],
             0.0, // the ring road runs along the border
-            0x534D_0019,
+            0x534D_0017,
         );
     }
     assert!(
         minimal
             .cities
             .iter()
-            .all(|city| city.as_ref().expect("tail").unit_count == 25)
+            .all(|city| city.as_ref().expect("tail").unit_count == 23)
     );
     for city_index in 0..6 {
         let table = UnitTable::parse(
@@ -213,19 +213,19 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             Some(&LINK_IDS[city_index]),
             &[0; 6],
             0.0,
-            0x534D_002D,
+            0x534D_002B,
         );
     }
     assert!(
         full.cities
             .iter()
-            .all(|city| city.as_ref().expect("tail").unit_count == 45)
+            .all(|city| city.as_ref().expect("tail").unit_count == 43)
     );
     // Explicit T1 (top-left) link targets/positions: T3, B1, B2, B3 at 10% offsets.
     let t1 = UnitTable::parse(&full.cities[0].as_ref().expect("tail").unit_table).unwrap();
-    assert_eq!(t1.units[18].id, 0x4109_A3CD);
+    assert_eq!(t1.units[16].id, 0x4109_A3CD);
     assert_eq!(
-        t1.units[18].site_uid(),
+        t1.units[16].site_uid(),
         Some(CITY_UID_BASE + 1),
         "T1 partner is T2"
     );
@@ -252,7 +252,7 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
         ),
     ];
     for (offset, &(id, position, site)) in expected_t1.iter().enumerate() {
-        let base = 23 + 5 * offset;
+        let base = 21 + 5 * offset;
         let link = &t1.units[base];
         assert_eq!(link.id, id);
         assert_eq!(link.position, position);
@@ -267,11 +267,11 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
             ]
         );
     }
-    assert_eq!(t1.units[39].connections, vec![38]);
+    assert_eq!(t1.units[37].connections, vec![36]);
     // Explicit B3 (bottom-right): partner is B2; targets T1, T2, T3, B1.
     let b3 = UnitTable::parse(&full.cities[5].as_ref().expect("tail").unit_table).unwrap();
     assert_eq!(
-        b3.units[18].site_uid(),
+        b3.units[16].site_uid(),
         Some(CITY_UID_BASE + 4),
         "B3 partner is B2"
     );
@@ -298,7 +298,7 @@ fn fixture_b_region_and_city_units_minimal_and_full() {
         ),
     ];
     for (offset, &(id, position, site)) in expected_b3.iter().enumerate() {
-        let link = &b3.units[23 + 5 * offset];
+        let link = &b3.units[21 + 5 * offset];
         assert_eq!(link.id, id);
         assert_eq!(link.position, position);
         assert_eq!(link.site_uid(), Some(site));

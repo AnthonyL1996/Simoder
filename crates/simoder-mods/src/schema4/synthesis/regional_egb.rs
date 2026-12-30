@@ -51,7 +51,7 @@
 //! **binding-owned allocated** `SynthesisBinding::great_work_uids[i]` (allocation reserves them
 //! after the region's city uids; `plan.rs` validates them through `bind_great_work_uids`);
 //! `roads`/`rail`/`waterways`/`portals`/`edge_markers` <- `RegionRoads`; `connectivity` <- `RegionConnectivity`
-//! (`city_components`, `great_work_components`, `city_reaches_external`,
+//! (`city_components`, `great_work_components`, `city_great_works`, `city_reaches_external`,
 //! `great_work_reaches_external`). The plan pipeline (`plan.rs::regional_egb_for`) passes `bound`,
 //! `great_work_uids`, per-city box half extents and `UnitOptions::full()`.
 
@@ -109,6 +109,8 @@ pub struct ConnectivitySummary {
     pub city_components: Vec<usize>,
     /// Component label per Great Work (`great_work_component`); `None` = unattached.
     pub great_work_components: Vec<Option<usize>>,
+    /// Great-Work index each city is linked to (`great_work_of_city`); `None` = no link.
+    pub city_great_works: Vec<Option<usize>>,
     /// External flag per city (`city_reaches_external`).
     pub city_reaches_external: Vec<bool>,
     /// External flag per Great Work (`great_work_reaches_external`).
@@ -403,6 +405,11 @@ fn build_regional_egb_inner(
         work_count,
     )?;
     check_len(
+        "city_great_works",
+        input.connectivity.city_great_works.len(),
+        city_count,
+    )?;
+    check_len(
         "city_reaches_external",
         input.connectivity.city_reaches_external.len(),
         city_count,
@@ -539,7 +546,7 @@ fn build_regional_egb_inner(
     // Region tail.
     let graph = UnitGraphInput {
         city_components: &input.connectivity.city_components,
-        great_work_components: &input.connectivity.great_work_components,
+        city_great_works: &input.connectivity.city_great_works,
     };
     let site_uids: BTreeSet<u32> = cities
         .iter()
@@ -554,7 +561,7 @@ fn build_regional_egb_inner(
         options: input.options,
     })?;
     if let Some((region_base, _)) = internal_bases {
-        region_units.rebase_internal_uids(region_base, &site_uids)?;
+        region_units.rebase_internal_uids_keeping_gaps(region_base, &site_uids)?;
     }
     let region_path_set = network.region_path_set()?;
     let region = StateEgbTail {
@@ -728,10 +735,10 @@ pub fn build_no_roads_regional_egb(
         .chain(great_works.iter().map(|work| work.site_uid))
         .collect();
     let city_components: Vec<usize> = (0..cities.len()).collect();
-    let great_work_components: Vec<Option<usize>> = vec![None; great_works.len()];
+    let city_great_works: Vec<Option<usize>> = vec![None; cities.len()];
     let graph = UnitGraphInput {
         city_components: &city_components,
-        great_work_components: &great_work_components,
+        city_great_works: &city_great_works,
     };
     let mut region_units = region_unit_table(&RegionUnitInputs {
         cities,
@@ -741,7 +748,7 @@ pub fn build_no_roads_regional_egb(
         options: UnitOptions::minimal(),
     })?;
     if let Some((region_base, _)) = internal_bases {
-        region_units.rebase_internal_uids(region_base, &site_uids)?;
+        region_units.rebase_internal_uids_keeping_gaps(region_base, &site_uids)?;
     }
     let region_side = region_width_meters as f32;
     let region_path_set = encode_highway_path_set(

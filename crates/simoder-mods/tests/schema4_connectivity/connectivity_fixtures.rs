@@ -224,6 +224,24 @@ fn fixture_b_ring_and_chord_connect_every_city_and_great_work() {
         vec!["b1", "b2", "b3", "t1", "t2", "t3"]
     );
 
+    // Each city is linked to the one Great Work nearest to it by road. GW2 is the nearest one to t2
+    // and b2 in a straight line, but the ring meets the chord at its two ends only.
+    for (city, work) in [
+        ("t1", 0),
+        ("t2", 2),
+        ("t3", 2),
+        ("b1", 0),
+        ("b2", 2),
+        ("b3", 2),
+    ] {
+        assert_eq!(connectivity.great_work_of_city(city), Some(work), "{city}");
+    }
+    assert!(connectivity.cities_of_great_work(1).is_empty());
+    assert_eq!(
+        connectivity.cities_of_great_work(2),
+        vec!["b2", "b3", "t2", "t3"]
+    );
+
     // Portals at the city centres on their spines.
     for (city, expected) in [
         ("t1", (-6144.0, 8192.0)),
@@ -301,6 +319,7 @@ fn b2_detached_t2_spine_isolates_t2_from_cities_great_works_and_border() {
             );
         }
     }
+    assert_eq!(connectivity.great_work_of_city("t2"), None);
     assert!(!connectivity.city_reaches_external("t2"));
     for city in ["t1", "t3", "b1", "b2", "b3"] {
         assert!(connectivity.city_reaches_external(city));
@@ -317,4 +336,23 @@ fn b2_detached_t2_spine_isolates_t2_from_cities_great_works_and_border() {
     assert_eq!(t2_component.cities, vec!["t2".to_string()]);
     assert!(t2_component.great_works.is_empty());
     assert!(!t2_component.has_external);
+}
+
+#[test]
+fn equally_far_great_works_resolve_to_the_first_one() {
+    let cities = [("a", 0.0, 0.0)];
+    let work = |id: &str, x: f64| {
+        format!("\n[[map.greatWorks]]\nid = \"{id}\"\nxMeters = {x:.1}\nyMeters = 0.0\n")
+    };
+    let routes = "[[roads]]\npoints = [[-16384.0, 0.0], [16384.0, 0.0]]\n";
+    for (first, second, expected) in [(8192.0, -8192.0, 0), (8192.0, -8000.0, 1)] {
+        let works = work("gw1", first) + &work("gw2", second);
+        let region_text = region_32km(REGION, &cities, &works);
+        let dir = write_mod(REGION, &region_text, &cities, Some(routes));
+        let region = only_region(dir.path());
+        assert_eq!(
+            roads_of(&region).connectivity.great_work_of_city("a"),
+            Some(expected)
+        );
+    }
 }

@@ -628,27 +628,61 @@ impl UnitTable {
         base: u32,
         site_uids: &BTreeSet<u32>,
     ) -> Result<u32, UnitError> {
+        let mut offset = 0;
+        self.replace_internal_uids(base, site_uids, |_| {
+            let current = offset;
+            offset += 1;
+            current
+        })
+    }
+
+    /// Like [`Self::rebase_internal_uids`], but an internal uid keeps its distance to the first
+    /// internal uid (`max(site uid of this table) + 1`), so uids that the builder left unused stay
+    /// unused in the reserved block.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::rebase_internal_uids`].
+    pub fn rebase_internal_uids_keeping_gaps(
+        &mut self,
+        base: u32,
+        site_uids: &BTreeSet<u32>,
+    ) -> Result<u32, UnitError> {
+        let first = self
+            .units
+            .iter()
+            .map(|unit| unit.uid)
+            .filter(|uid| site_uids.contains(uid))
+            .max()
+            .map_or(0, |max| max.saturating_add(1));
+        self.replace_internal_uids(base, site_uids, |uid| uid.saturating_sub(first))
+    }
+
+    /// Replace every internal unit uid with `base + offset_of(uid)`, in slot order.
+    fn replace_internal_uids(
+        &mut self,
+        base: u32,
+        site_uids: &BTreeSet<u32>,
+        mut offset_of: impl FnMut(u32) -> u32,
+    ) -> Result<u32, UnitError> {
         let mut seen: BTreeSet<u32> = self
             .units
             .iter()
             .filter(|unit| site_uids.contains(&unit.uid))
             .map(|unit| unit.uid)
             .collect();
-        let mut next = base;
         for unit in &mut self.units {
             if site_uids.contains(&unit.uid) {
                 continue;
             }
-            if next > i32::MAX as u32 {
-                return Err(UnitError::InternalUidSpace { base });
-            }
-            if !seen.insert(next) {
-                return Err(UnitError::InternalUidCollision { uid: next });
-            }
-            unit.uid = next;
-            next = next
-                .checked_add(1)
+            let uid = base
+                .checked_add(offset_of(unit.uid))
+                .filter(|&uid| uid <= i32::MAX as u32)
                 .ok_or(UnitError::InternalUidSpace { base })?;
+            if !seen.insert(uid) {
+                return Err(UnitError::InternalUidCollision { uid });
+            }
+            unit.uid = uid;
         }
         Ok(self.next_uid())
     }
