@@ -137,10 +137,10 @@
 //! # Global allocation and conflicts
 //!
 //! A Schema 4 mod declares names and geometry only; `allocation` is the pure Simoder-owned
-//! allocator: region-list slots from `15` up (retail `0..=14` reserved; `region_slots.toon` stays
+//! allocator: region-list slots (retail `0..=14` reserved; `region_slots.toon` stays
 //! the slot owner via [`AllocationState::region_slots`] / [`RegionFrameworkReport::allocated_region_slots`]),
-//! per-city environments/uids and per-region box slots from `1042` up (retail `1026..=1041`
-//! reserved), deterministic order (activation, manifest id, region name; cities by name), and
+//! per-city environments/uids and per-region box slots (retail `1026..=1041` reserved), which
+//! normally follow from the names of the region and its cities, deterministic order (activation, manifest id, region name; cities by name), and
 //! independent per-region allocations. Conflicts are first-wins with a typed [`AllocationConflict`]
 //! (winner, loser, contested id, both resolutions) plus the `region-framework regions=… slots=…
 //! conflicts=…` line; retail-name/retail-slot collisions have no winner. It also owns

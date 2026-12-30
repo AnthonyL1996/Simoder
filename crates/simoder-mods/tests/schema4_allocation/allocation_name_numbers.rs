@@ -3,7 +3,7 @@
 use super::*;
 
 /// Slot and uids of the region `map`, calculated outside this code.
-const SLOT: u32 = 19_276;
+const SLOT: u32 = 674_636;
 const UIDS: [u32; 4] = [167_022, 476_365, 168_909, 952_534];
 
 /// Map with two cities and two Great Works.
@@ -81,13 +81,19 @@ fn a_map_that_was_numbered_locally_keeps_its_numbers() {
         city_uids: BTreeMap::from([("map/a".to_string(), 1026)]),
         box_slots: BTreeMap::from([("map/a".to_string(), FIRST_CUSTOM_BOX_SLOT)]),
     };
-    for _ in 0..2 {
-        // City b is new and joins the local numbers.
-        let report = run(&[map("map")], &mut state);
+    let mut small = map("map");
+    small.cities.pop();
+    // City b comes later and joins the local numbers. It doesn't move the Great Works.
+    for (request, expected) in [
+        (small, vec![1026, 1027, 1028]),
+        (map("map"), vec![1026, 1029, 1027, 1028]),
+        (map("map"), vec![1026, 1029, 1027, 1028]),
+    ] {
+        let report = run(&[request], &mut state);
         let map = get(&report, "map");
         assert!(!map.numbered_by_name);
         assert_eq!(map.region_slot, Some(15));
-        assert_eq!(uids(map), [1026, 1027, 1028, 1029]);
+        assert_eq!(uids(map), expected);
     }
 }
 
@@ -128,12 +134,21 @@ fn a_new_map_gets_local_numbers_when_one_of_its_own_is_in_use() {
 }
 
 #[test]
-fn a_city_named_like_a_great_work_pin_gets_local_numbers() {
-    let request = request_with_works("mod.map", "map", &[("great-work.0", 2048)], 1);
+fn a_map_keeps_its_great_works_when_it_no_longer_fits_its_name() {
+    // City b clashes, so the map is numbered locally from then on. Its first numbers stay, also
+    // after b is removed again.
     let mut state = AllocationState::default();
-    for _ in 0..2 {
-        let report = run(std::slice::from_ref(&request), &mut state);
-        assert!(!get(&report, "map").numbered_by_name);
-        assert_eq!(uids(get(&report, "map")), [1026, 1027]);
-    }
+    let mut small = map("map");
+    small.cities.pop();
+    small.great_work_count = 1;
+    let first = uids(get(&run(&[small.clone()], &mut state), "map"));
+    assert_eq!(first, [UIDS[0], UIDS[2]]);
+    state.city_uids.insert("x/y".to_string(), UIDS[1]);
+    let second = run(&[map("map")], &mut state);
+    assert!(!get(&second, "map").numbered_by_name);
+    let second = uids(get(&second, "map"));
+    assert_eq!([second[0], second[2]], [UIDS[0], UIDS[2]]);
+    small.great_work_count = 2;
+    let third = uids(get(&run(&[small], &mut state), "map"));
+    assert_eq!(third, [second[0], second[2], second[3]]);
 }

@@ -22,8 +22,13 @@ pub const NAME_UID_BASE: u32 = 100_000;
 /// A city's environment is this value plus its uid, which stays below `0x0010_0000`.
 pub const NAME_ENVIRONMENT_BASE: u32 = 0x5350_0000;
 
-/// Start of the city part of a Great Work's uid pin (`"<region>/great-work.<index>"`).
-const GREAT_WORK_PIN_PREFIX: &str = "great-work.";
+/// End (exclusive) of the region slots that follow from a name. It leaves the last 65,536 slots free,
+/// so that the unit uids that the game gives out after a region's own ones stay below `i32::MAX`.
+const NAME_REGION_SLOT_END: u32 = 0x000F_0000;
+
+/// Start of the city part of a Great Work's uid pin (`"<region>/great-work.<index>"`). A city name
+/// can't start with it.
+pub(in crate::schema4) const GREAT_WORK_PIN_PREFIX: &str = "great-work.";
 
 /// Uid-pin key of the Great Work at `index`.
 pub(super) fn great_work_key(region: &str, index: usize) -> String {
@@ -44,8 +49,7 @@ impl NameNumbers {
     /// - this PC numbered it before in another way; it keeps its numbers, because saved cities
     ///   hold them,
     /// - a number that it still needs is in use on this PC (`used_*`),
-    /// - it has a shared-plot table, which fixes its uids, or a city that is named like the uid pin
-    ///   of a Great Work.
+    /// - it has a shared-plot table, which fixes its uids.
     pub(super) fn of(
         request: &RegionAllocationRequest,
         state: &AllocationState,
@@ -55,11 +59,7 @@ impl NameNumbers {
     ) -> Option<Self> {
         let mut names: Vec<&str> = request.cities.iter().map(|city| &*city.city).collect();
         names.sort_unstable();
-        if request.shared_plot
-            || names
-                .iter()
-                .any(|name| name.starts_with(GREAT_WORK_PIN_PREFIX))
-        {
+        if request.shared_plot {
             return None;
         }
         let region = &request.region;
@@ -89,7 +89,7 @@ impl NameNumbers {
         let great_work_uids: Vec<u32> = (0..request.great_work_count)
             .map(|index| uid(format!("great-work/{index}")))
             .collect();
-        let region_slot = hash("region", NAME_REGION_SLOT_BASE, MAX_CUSTOM_REGION_SLOT + 1);
+        let region_slot = hash("region", NAME_REGION_SLOT_BASE, NAME_REGION_SLOT_END);
 
         // A stored number has to be this one; one that isn't stored has to be free.
         let fits = |pinned: Option<&u32>, value: u32, used: &[u32]| match pinned {

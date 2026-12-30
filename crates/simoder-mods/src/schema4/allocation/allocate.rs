@@ -16,10 +16,8 @@ use super::*;
 /// city/GW `0x29BFE583` bin stays below the native region-view clamp. A region with an existing
 /// high (`0x534D_0000+`) city pin keeps its pins and allocates its remaining uids in the high
 /// Simoder namespace.
-/// Great Work slot uids are reserved after each region's city uids in the same pass and are **not**
-/// persisted: they are stable when regions are added later in activation order, but a region
-/// inserted before an existing Great Works region can shift that region's slot uids (see the
-/// `allocation` module docs and `docs/formats/region-mods.md`).
+/// Great Work slot uids are reserved after each region's city uids in the same pass and pinned like
+/// them, except the one of a shared plot, which follows from the city count.
 ///
 /// First-wins: the earlier claimant keeps the allocation; the losing region is returned with
 /// `active = false`, no slot and no cities, plus a typed [`AllocationConflict`] naming the winner,
@@ -150,6 +148,7 @@ pub fn allocate_regions(
                 cities: Vec::new(),
                 great_work_uids: Vec::new(),
                 numbered_by_name: false,
+                shared_plot: request.shared_plot,
                 conflict: Some(conflict_index),
             });
             continue;
@@ -359,14 +358,9 @@ pub fn allocate_regions(
                     .and_then(|uid| uid.checked_add(1));
                 let mut great_work_uids = Vec::with_capacity(request.great_work_count);
                 for index in 0..request.great_work_count {
-                    // A stored uid stays, also when the map is numbered locally now. The filter
-                    // skips the pin of a city that happens to be named like one.
                     let key = name_numbers::great_work_key(&request.region, index);
-                    let pinned = state.city_uids.get(&key).copied().filter(|&uid| {
-                        !request.shared_plot
-                            && allocated_cities.iter().all(|city| city.city_uid != uid)
-                    });
-                    if let Some(uid) = pinned {
+                    let pinned = state.city_uids.get(&key).copied();
+                    if let Some(uid) = pinned.filter(|_| !request.shared_plot) {
                         great_work_uids.push(uid);
                         continue;
                     }
@@ -435,6 +429,7 @@ pub fn allocate_regions(
                     cities: allocated_cities,
                     great_work_uids,
                     numbered_by_name: by_name.is_some(),
+                    shared_plot: request.shared_plot,
                     conflict: None,
                 });
             }
@@ -452,6 +447,7 @@ pub fn allocate_regions(
                     cities: Vec::new(),
                     great_work_uids: Vec::new(),
                     numbered_by_name: false,
+                    shared_plot: request.shared_plot,
                     conflict: Some(conflict_index),
                 });
             }

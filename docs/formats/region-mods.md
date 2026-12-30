@@ -677,14 +677,19 @@ ones, whatever other maps it has, so they follow from the region name and the ci
 
 - A number is `start + SHA-256("simoder-region-numbers-v1/<region>/<item>") mod size`, with the first
   eight bytes of the hash read big-endian. `<item>` is `region` (region slot,
-  `16384..=0x000F_FFFF`), `city/<name>` or `great-work/<index>` (uids, `100000..1000000`). When two
+  `16384..0x000F_0000`), `city/<name>` or `great-work/<index>` (uids, `100000..1000000`). When two
   items of one map get the same uid, the later one takes the next; cities by name come first. A
   city's environment is `0x5350_0000` plus its uid, and its box slot is its uid.
 - **Some maps get local numbers instead**, from the table above, and can differ between PCs:
   - a map that this PC numbered before in another way; cities people already play stay as they are;
   - a map that needs a number that another map on this PC has, also one that was removed. For two maps
     with ten uids each the chance is about 1 in 9,000;
-  - a map with `shared-plot.toml`, or with a city name that starts with `great-work.`.
+  - a map with `shared-plot.toml`. Add that file before the first release: a PC that already gave
+    the map numbers from its names refuses it (`shared-plot-uid`).
+- Local numbers are stored too, so a city or map that is added later doesn't move existing cities or
+  Great Works. An older Simoder version doesn't know the stored Great Work uids and gives those sites
+  new ones when it runs after this version.
+- A city name can't start with `great-work.` (`invalid-manifest`).
 - The log line `schema4-region-mounted` ends with `numbers=name` or `numbers=local`. A server must
   still compare the numbers and the map itself: two unrelated maps with the same names get the same
   numbers.
@@ -724,9 +729,9 @@ Persistence:
   slot policy.
 - `allocation-state.toon` (runtime state dir; schema `simoder.schema4.allocation-state.v1`, strict
   TOON, `deny_unknown_fields`) pins `environments`, `cityUids` and `boxSlots` as
-  `"<region>/<city>" → id` maps, at most `4096` pins. A map numbered by its names also
-  pins its Great Work uids in `cityUids`, as `"<region>/great-work.<index>"`. Region slots are **not**
-  stored there (they stay with `region_slots.toon`). Writes are atomic and changed-only.
+  `"<region>/<city>" → id` maps. `cityUids` also has the Great Work uids of maps without a shared
+  plot, as `"<region>/great-work.<index>"`. Region slots are **not** stored there (they stay
+  with `region_slots.toon`). Writes are atomic and changed-only.
 - Unreadable `region_slots.toon` → one error, nothing is assigned/applied. Unreadable or malformed
   `allocation-state.toon` → one error; the schema-4 batch is skipped (no assignment), legacy
   declarations still apply and the bad file is not overwritten.
@@ -1293,8 +1298,9 @@ heightMeters = 2048.0             # optional reserved footprint height (default 
 ```
 
 - **Site uid:** owned by the allocator: each region reserves its slot uids after its city uids in
-  the global city-uid space, so a batch never reuses a city or slot uid across regions (default
-  binding: `first city uid + city count + slot index`, Vanilla Caspiar cities `1026..=1031`, slots
+  the global city-uid space, so a batch never reuses a city or slot uid across regions. For a new
+  map they [follow from its names](#numbers-from-the-names) (default binding of the verifier and
+  tests: `first city uid + city count + slot index`, Vanilla Caspiar cities `1026..=1031`, slots
   `1032`, `1033`). Validation stores the default-binding value (`REGION_VIEW_BOX_UID_BASE + count
   + index`) and rejects default uids outside the allocatable EGB site range
   (`1..=MAX_ALLOCATABLE_SITE_UID = 0x5FFF_FFFF`; `0x6000_0000..=0x7FFF_FFFF` is reserved for
@@ -1306,9 +1312,9 @@ heightMeters = 2048.0             # optional reserved footprint height (default 
   `0x29BFE583` site bin through `kResourceRegionalBoxUniqueID` and clamps values at or above
   `REGION_VIEW_BOX_UID_LIMIT = 1_000_000` to the `1000000` placeholder, then keys
   `mRegionViewItems`/`mBoxes`/`mGreatWorksRegional` by that amount (see the region-view limits).
-  Unpinned allocation therefore starts at `REGION_VIEW_BOX_UID_BASE = 1026` and keeps every city
-  uid and Great Work site uid below the limit; a single fresh five-city region gets cities
-  `1026..=1030` and slots `1031..=1033`, and a shared-plot Confluence gets `1026..=1030` with
+  Every city uid and Great Work site uid of an unpinned map therefore stays below the limit: uids
+  that follow from its names lie in `100000..1000000`, local ones start at
+  `REGION_VIEW_BOX_UID_BASE = 1026`, and a shared-plot Confluence gets `1026..=1030` with
   Great Work `1032` even on a fresh allocation state (no pre-seeded pins). A region with an
   existing high (`0x534D0000+`) city pin is a legacy region: its pins are kept and its remaining
   uids stay high (behaviour-compatible; its region view remains clamped; no silent remap).
@@ -1323,11 +1329,8 @@ heightMeters = 2048.0             # optional reserved footprint height (default 
   other region's low uids at `SHARED_PLOT_LOW_UID_BLOCK_END = 16384` (F-11: a non-shared low
   region can never equal a generated shared-plot uid, e.g. slot 13 `1037`). Occupied low uids are
   skipped; default low allocation needs no persisted pins.
-  **Activation-order dependency (v1):** city uids are pinned in `allocation-state.toon`, but Great
-  Work slot uids are re-derived in each allocation pass from the pinned city uids and free ranges.
-  They stay stable when regions are added **after** a Great Works region in activation order, but a
-  new region inserted **before** it can take the old gap and shift that region's slot uids (owner:
-  lead; re-trigger before multi-region Great Works authoring or ADR-0005 save compatibility).
+  City uids and Great Work slot uids are pinned in `allocation-state.toon`, so other regions don't
+  move them.
 - **Validation (`invalid-great-work`):** finite coordinates; positive finite footprint no larger
   than the region; footprint inside the region; no overlap with any city's effective map box or
   another slot (touching edges allowed); safe unique `id` disjoint from city names; non-empty
@@ -1602,7 +1605,7 @@ after the region's site uids (`max(city uids ∪ Great Work site uids) + 1`, ski
 uid): `A` rows in city order, then `B` rows (group order, pair order, first city row then second
 city row), then `E` rows (group order, city order); self rows use the city uid and Great Works
 rows use the allocation-owned slot uid (`SynthesisBinding::great_work_uids`). This keeps
-the allocation authoritative: default low box uids start at `REGION_VIEW_BOX_UID_BASE = 1026`,
+the allocation authoritative: local low box uids start at `REGION_VIEW_BOX_UID_BASE = 1026`,
   legacy high pins keep `0x534D0000+`, and mods never read retail uids.
 
 Deterministic emission order: first rows = self (city order) → `D` (Great Work order, connected
@@ -1778,7 +1781,8 @@ routes each enrolled mod through `schema4::detect_mod_route`:
 `prepare_schema4_mods` loads + validates + allocates + synthesizes; the plan's `schema4-*` lines are
 relayed (`info` for summary/mounted, `warning` for conflicts/failures, mod-attributed where the line
 names a mod): `schema4-mount mods=… regions=… mounted=… failed=… failed_mods=… conflicts=… slots=…`,
-`schema4-region-mounted region=<mod>:<region> slot=<n> cities=[…] package=<sha> bytes=<n> cache=<sha>`,
+`schema4-region-mounted region=<mod>:<region> slot=<n> cities=[…] package=<sha> bytes=<n> cache=<sha>
+numbers=<name or local>`,
 `schema4-conflict …`, `schema4-mod-failed mod=… rule=… location=…`, `schema4-region-failed …`.
 Failures never abort sibling regions or the legacy path. A `FailedMod` is a mod that could not be
 loaded (manifest/layout/legacy); a `FailedRegion` is an allocation/conflict failure.
@@ -1859,12 +1863,9 @@ a SimCity installation).
 - Save compatibility: region identity is the region name; city names and the allocated
   environment/uid/box values are persisted in `region_slots.toon` / `allocation-state.toon`.
   Keeping the mod id, region name, city names and sidecars stable keeps the allocated ids stable;
-  deleting the sidecars reallocates from the bases. City uids are pinned, while Great Work site
-  uids are re-derived per pass: they stay stable when regions are added later in activation order,
-  but inserting a region before an existing Great Works region can shift that region's slot uids
-  (activation-order dependency; owner: lead; re-trigger before multi-region Great Works authoring
-  or ADR-0005 save compatibility). Fresh cities synthesized by Schema 4 now save
-  their state under the allocated city environment (`0x534D0000+`), matching the registered profile
+  deleting the sidecars gives every map new numbers, which saved cities don't match when the map
+  had local ones. Fresh cities synthesized by Schema 4 now save
+  their state under the allocated city environment, matching the registered profile
   and declared template; old saves whose city environment is a legacy value (e.g. `0xE11F2425`) do
   not match the allocated schema-4 environment and do not load as the same city. ADR-0005 save-compatibility/migration rules are **not implemented** in v1; no silent
   reinterpretation is performed.
@@ -1942,7 +1943,7 @@ a SimCity installation).
   no mod-supplied state can carry its own CityBox units. `plan_region`/mount emit
   `UnitOptions::full()` (C2/R2 included).
   The `0x29BFE583` bin of every CityBox and Great Work proxy must be a region-view box id below
-  `1_000_000`; default allocation now starts at `REGION_VIEW_BOX_UID_BASE = 1026`, so fresh
+  `1_000_000`; allocation keeps new maps below it, so fresh
   regions key their city/GW items, names, buttons and claim ratings in the region view (live:
   Confluence region 76 with pinned low uids `1026..=1030`, Great Work `1032`; the earlier Poznan
   region 89 with default high `0x534D0009..=0x534D_0010` uids had every CityBox/GW-proxy bin clamp

@@ -52,10 +52,9 @@ fn great_work_site_uids_are_reserved_after_each_regions_city_uids() {
         "every allocated site uid fits the EGB i32 site bin"
     );
 
-    // Re-running on the persisted city pins reproduces the same report (slot uids are
-    // deterministically re-derived from the region allocation).
+    // Re-running on the persisted pins of four cities and one slot reproduces the same report.
     let state1 = state.apply(&report);
-    assert_eq!(state1.city_uids.len(), 4);
+    assert_eq!(state1.city_uids.len(), 5);
     assert_eq!(allocate_locally(&requests, &state1), report);
 
     // Adding a later region leaves earlier city and slot uids unchanged.
@@ -107,13 +106,9 @@ fn pinned_low_city_uid_reserves_a_slot_after_the_block_and_earlier_gap_is_reused
 }
 
 #[test]
-fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion() {
-    // documented v1 behaviour: city uids are pinned in AllocationState and never move; Great
-    // Work slot uids are re-derived per pass. Adding a region after alpha/beta keeps alpha's slot
-    // uid, while inserting a new region *before* alpha lets its unpinned city take the gap that
-    // was alpha's slot uid and shifts alpha's slot. The documentation in allocation.rs and
-    // docs/formats/region-mods.md records this activation-order dependency (owner: lead; trigger:
-    // before multi-region Great Work authoring / ADR-0005 save compatibility).
+fn great_work_uids_are_stable_for_later_and_earlier_regions() {
+    // City and Great Work uids are pinned in AllocationState, so a region that is added later moves
+    // none of them, wherever it is in activation order.
     let requests = [
         request_with_works("mod.pack", "alpha", &[("a1", 8192), ("a2", 8192)], 1),
         request_with_works("mod.pack", "beta", &[("b1", 8192), ("b2", 8192)], 0),
@@ -139,8 +134,7 @@ fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion(
         vec![REGION_VIEW_BOX_UID_BASE + 6]
     );
 
-    // Inserting a region *before* alpha: its unpinned city takes the old gap (alpha's slot uid);
-    // pinned alpha/beta city uids stay put and alpha's slot shifts to the next free uid.
+    // A region inserted *before* alpha takes the next free uid.
     let mut earlier = vec![request_with_works(
         "mod.pack",
         "aardvark",
@@ -154,8 +148,8 @@ fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion(
     let beta = by_claim(&run3, "mod.pack", "beta");
     assert_eq!(
         aardvark.cities[0].city_uid,
-        REGION_VIEW_BOX_UID_BASE + 2,
-        "earlier unpinned region claims the gap that held alpha's Great Work uid"
+        REGION_VIEW_BOX_UID_BASE + 5,
+        "a new region doesn't take a stored uid"
     );
     assert_eq!(
         alpha
@@ -168,8 +162,8 @@ fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion(
     );
     assert_eq!(
         alpha.great_work_uids,
-        vec![REGION_VIEW_BOX_UID_BASE + 5],
-        "earlier insertion shifts the existing Great Work uid (documented v1 limitation)"
+        vec![REGION_VIEW_BOX_UID_BASE + 2],
+        "earlier insertion keeps the existing Great Work uid"
     );
     assert_eq!(
         beta.cities

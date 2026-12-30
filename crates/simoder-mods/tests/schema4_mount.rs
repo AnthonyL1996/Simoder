@@ -156,7 +156,7 @@ fn one_region_mounts_with_allocated_identities_and_synthesized_package() {
     assert_eq!(mounted.region_id, "superflat");
     assert_eq!(mounted.activation_order, 0);
     // Every number follows from the names `superflat` and `superflat-city`.
-    assert_eq!(mounted.slot, 200_432);
+    assert_eq!(mounted.slot, 380_656);
     assert_eq!(mounted.cities.len(), 1);
     let city = &mounted.cities[0];
     assert_eq!(city.city, "superflat-city");
@@ -254,7 +254,7 @@ fn one_region_mounts_with_allocated_identities_and_synthesized_package() {
     for needle in [
         "schema4-region-mounted",
         "region=simoder.alpha:superflat",
-        "slot=200432",
+        "slot=380656",
         "cities=[superflat-city:5352AFC5:0002AFC5:176069]",
         "numbers=name",
         &format!("package={}", mounted.package_digest),

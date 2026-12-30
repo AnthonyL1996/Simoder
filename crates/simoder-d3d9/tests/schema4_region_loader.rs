@@ -31,7 +31,7 @@ use simoder_mods::schema4::{
 };
 
 /// Numbers that follow from the region name `superflat` and the city name `c1`.
-const SUPERFLAT_SLOT: u32 = 200_432;
+const SUPERFLAT_SLOT: u32 = 380_656;
 const SUPERFLAT_UID: u32 = 458_572;
 const SUPERFLAT_ENVIRONMENT: u32 = 0x5350_0000 + SUPERFLAT_UID;
 
@@ -531,7 +531,7 @@ fn a_schema4_mod_is_applied_synthesized_cached_and_persisted() {
     // the region slot (its reserved internal-unit uid block; moving slots must re-synthesize).
     assert_eq!(
         manifest_json["allocation_binding"],
-        "cities=c1:0x5356ff4c:0x0006ff4c;region_slot=200432"
+        "cities=c1:0x5356ff4c:0x0006ff4c;region_slot=380656"
     );
     let retail = RetailTemplate::for_region("superflat");
     let env = SUPERFLAT_ENVIRONMENT;
@@ -723,14 +723,14 @@ fn a_schema4_mod_is_applied_synthesized_cached_and_persisted() {
             .iter()
             .any(|line| line.contains("[MOD] [mod.schema4] [INFO]")
                 && line
-                    .contains("schema4-region-mounted region=mod.schema4:superflat slot=200432")),
+                    .contains("schema4-region-mounted region=mod.schema4:superflat slot=380656")),
         "{lines:?}"
     );
     assert!(
         lines
             .iter()
             .any(|line| line.contains("[MOD] [mod.schema4] [INFO]")
-                && line.contains("applied schema-4 region 'superflat' on slot 200432")),
+                && line.contains("applied schema-4 region 'superflat' on slot 380656")),
         "{lines:?}"
     );
 
@@ -764,7 +764,7 @@ fn a_schema4_mod_is_applied_synthesized_cached_and_persisted() {
         second_lines
             .iter()
             .any(|line| line
-                .contains("schema4-region-mounted region=mod.schema4:superflat slot=200432")),
+                .contains("schema4-region-mounted region=mod.schema4:superflat slot=380656")),
         "{second_lines:?}"
     );
 }
@@ -1491,6 +1491,9 @@ fn old_layout_and_stale_own_caches_heal_while_foreign_conflicts_stay_fail_closed
 
     // A foreign receipt under the same key stays fail-closed: the region is not applied and the
     // conflicting payload is left untouched.
+    let stored = || [SIDECAR, ALLOCATION_STATE_FILE_NAME].map(|name| read(&state_dir.join(name)));
+    let numbers = stored();
+    assert!(numbers.iter().all(Option::is_some));
     let foreign = br#"{"schema":"foreign"}"#.to_vec();
     fs::write(&manifest_path, &foreign).expect("foreign receipt");
     let registry = RegionEnvironmentRegistry::new();
@@ -1505,6 +1508,11 @@ fn old_layout_and_stale_own_caches_heal_while_foreign_conflicts_stay_fail_closed
         fs::read(&manifest_path).unwrap(),
         foreign,
         "foreign receipt is untouched"
+    );
+    assert_eq!(
+        stored(),
+        numbers,
+        "a region that can't be applied keeps its slot and pins"
     );
     let rejected_logs = log_lines(&logs).join("\n");
     assert!(
