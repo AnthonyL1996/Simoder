@@ -42,6 +42,13 @@ may have to be refreshed there.
 **Cache.** `SYNTHESIZER_REVISION` bumps `schema4-synthesis-v18` → `v19`, and
 `REGION_UPGRADE_SYNTHESIS_VERSION` 4 → 5.
 
+### Version in the DLL, the crash report and the log
+
+`d3d9.dll` has name, version, description and licence under Properties > Details. The crash report
+has a `Simoder Version` line, in the text and in the JSON, and the start line in the log names the
+version. All of them come from the version in the workspace `Cargo.toml`. Older crash reports stay
+readable.
+
 ### Highway junction and trade links for every connected city pair
 
 **Problem.** In road-authored regions the zone tools stayed locked after the player joined the

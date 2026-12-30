@@ -27,6 +27,9 @@ use crate::types::{
 /// Allowlisted shareable Beta crash report payload with sensitive user paths and credentials redacted (`CRASH-004`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrashReport {
+    /// Version of the Simoder that wrote the report. Empty in reports from before this field.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub simoder_version: String,
     /// Human-readable fault summary (redacted).
     pub summary: String,
     /// Captured stack frames rendered as canonical strings (with sensitive user profile segments redacted).
@@ -58,6 +61,9 @@ impl CrashReport {
     pub fn to_shareable_text(&self) -> Result<String, CrashError> {
         let mut out = String::new();
         out.push_str("=== Simoder Beta Crash Report ===\n");
+        if !self.simoder_version.is_empty() {
+            out.push_str(&format!("Simoder Version: {}\n", self.simoder_version));
+        }
         out.push_str(&format!(
             "Summary: {}\n",
             redact_sensitive_text(&self.summary)
@@ -462,6 +468,7 @@ impl CrashHandlerCoordinator {
             .collect();
 
         let report = CrashReport {
+            simoder_version: env!("CARGO_PKG_VERSION").to_string(),
             summary,
             frames,
             redacted_notes: redact_sensitive_text(&req.notes),
