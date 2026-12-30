@@ -9,7 +9,7 @@ fn great_work_site_uids_are_reserved_after_each_regions_city_uids() {
         request_with_works("mod.pack", "beta", &[("b1", 8192), ("b2", 8192)], 0),
     ];
     let state = AllocationState::default();
-    let report = allocate_regions(&requests, &state);
+    let report = allocate_locally(&requests, &state);
     assert_eq!(report.conflicts.len(), 0);
     let alpha = by_claim(&report, "mod.pack", "alpha");
     let beta = by_claim(&report, "mod.pack", "beta");
@@ -56,12 +56,12 @@ fn great_work_site_uids_are_reserved_after_each_regions_city_uids() {
     // deterministically re-derived from the region allocation).
     let state1 = state.apply(&report);
     assert_eq!(state1.city_uids.len(), 4);
-    assert_eq!(allocate_regions(&requests, &state1), report);
+    assert_eq!(allocate_locally(&requests, &state1), report);
 
     // Adding a later region leaves earlier city and slot uids unchanged.
     let mut extended = requests.to_vec();
     extended.push(request_with_works("mod.pack", "gamma", &[("c1", 4096)], 1));
-    let report2 = allocate_regions(&extended, &state1);
+    let report2 = allocate_locally(&extended, &state1);
     assert_eq!(
         by_claim(&report2, "mod.pack", "alpha").great_work_uids,
         vec![REGION_VIEW_BOX_UID_BASE + 2]
@@ -89,7 +89,7 @@ fn pinned_low_city_uid_reserves_a_slot_after_the_block_and_earlier_gap_is_reused
         request_with_works("mod.pack", "alpha", &[("a1", 8192)], 1),
         request("mod.pack", "beta", &[("b1", 8192)]),
     ];
-    let report = allocate_regions(&requests, &state);
+    let report = allocate_locally(&requests, &state);
     assert_eq!(report.conflicts.len(), 0);
     let alpha = by_claim(&report, "mod.pack", "alpha");
     let beta = by_claim(&report, "mod.pack", "beta");
@@ -118,7 +118,7 @@ fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion(
         request_with_works("mod.pack", "alpha", &[("a1", 8192), ("a2", 8192)], 1),
         request_with_works("mod.pack", "beta", &[("b1", 8192), ("b2", 8192)], 0),
     ];
-    let run1 = allocate_regions(&requests, &AllocationState::default());
+    let run1 = allocate_locally(&requests, &AllocationState::default());
     assert_eq!(
         by_claim(&run1, "mod.pack", "alpha").great_work_uids,
         vec![REGION_VIEW_BOX_UID_BASE + 2]
@@ -128,7 +128,7 @@ fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion(
     // Adding a later region (after alpha/beta in activation order) leaves alpha's slot uid alone.
     let mut later = requests.to_vec();
     later.push(request_with_works("mod.pack", "gamma", &[("g1", 8192)], 1));
-    let run2 = allocate_regions(&later, &state1);
+    let run2 = allocate_locally(&later, &state1);
     assert_eq!(
         by_claim(&run2, "mod.pack", "alpha").great_work_uids,
         vec![REGION_VIEW_BOX_UID_BASE + 2],
@@ -148,7 +148,7 @@ fn great_work_uids_are_stable_for_later_regions_and_shift_for_earlier_insertion(
         0,
     )];
     earlier.extend_from_slice(&requests);
-    let run3 = allocate_regions(&earlier, &state1);
+    let run3 = allocate_locally(&earlier, &state1);
     let aardvark = by_claim(&run3, "mod.pack", "aardvark");
     let alpha = by_claim(&run3, "mod.pack", "alpha");
     let beta = by_claim(&run3, "mod.pack", "beta");
@@ -193,7 +193,7 @@ fn unrepresentable_pinned_site_uids_refuse_the_region_without_consuming_ids() {
         request_with_works("mod.pack", "alpha", &[("a1", 8192)], 1),
         request_with_works("mod.pack", "beta", &[("b1", 8192)], 1),
     ];
-    let report = allocate_regions(&requests, &state);
+    let report = allocate_locally(&requests, &state);
     let alpha = by_claim(&report, "mod.pack", "alpha");
     assert!(!alpha.active);
     assert_eq!(alpha.region_slot, None);
@@ -227,7 +227,7 @@ fn pinned_city_uid_in_the_internal_unit_namespace_is_refused() {
         request_with_works("mod.pack", "alpha", &[("a1", 8192)], 1),
         request_with_works("mod.pack", "beta", &[("b1", 8192)], 1),
     ];
-    let report = allocate_regions(&requests, &state);
+    let report = allocate_locally(&requests, &state);
     let alpha = by_claim(&report, "mod.pack", "alpha");
     assert!(!alpha.active);
     assert!(alpha.cities.is_empty());
@@ -262,7 +262,7 @@ fn pinned_region_slot_above_the_internal_uid_space_is_refused() {
         request_with_works("mod.pack", "alpha", &[("a1", 8192)], 1),
         request_with_works("mod.pack", "beta", &[("b1", 8192)], 1),
     ];
-    let report = allocate_regions(&requests, &state);
+    let report = allocate_locally(&requests, &state);
     let alpha = by_claim(&report, "mod.pack", "alpha");
     assert!(!alpha.active);
     assert_eq!(alpha.region_slot, None);

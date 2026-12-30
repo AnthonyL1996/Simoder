@@ -784,12 +784,6 @@ regionGroup = "greatWorkConnected"   # "greatWorkConnected" | "all" | "none"
   author listing order does not change the table.
 
 
-## An id for online play
-
-If people will play your map together online, set `mapId = "your-map"` in `region.toml` before its
-first release, so that every PC uses the same city numbers. See
-[region-mods.md](../formats/region-mods.md#mapid).
-
 ## Limits to know before authoring
 
 - ED lanes come only from an authored `eco.png` (donor flat `0x00FF00FF` when absent); there is no

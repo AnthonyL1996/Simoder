@@ -91,8 +91,7 @@
 //! active regions holding a region-list slot, `conflicts` = recorded conflicts).
 //! [`RegionFrameworkReport::conflicts`] is the typed list; each [`ConflictKind`] has a stable
 //! [`ConflictKind::id`] (`region-name`, `retail-name`, `retail-slot`, `region-slot`,
-//! `region-slot-range`, `box-slot`, `environment`, `city-uid`, `uid-range`, `shared-plot-uid`,
-//! `map-id`).
+//! `region-slot-range`, `box-slot`, `environment`, `city-uid`, `uid-range`, `shared-plot-uid`).
 //!
 //! The module is pure: no I/O, no sidecar read/write. Loader integration (Mods-list status,
 //! warning emission, sidecar persistence) is handled by the loader bridge.
@@ -106,14 +105,13 @@
 
 mod allocate;
 mod conflicts;
-mod map_id;
+mod name_numbers;
 mod retail;
 mod site_uids;
 
 pub use allocate::allocate_regions;
 pub use conflicts::{AllocationConflict, Claimant, ConflictKind};
-pub(in crate::schema4) use map_id::GREAT_WORK_PIN_PREFIX;
-pub use map_id::{MAP_ID_ENVIRONMENT_BASE, MAP_ID_REGION_SLOT_BASE, MAP_ID_UID_BASE};
+pub use name_numbers::{NAME_ENVIRONMENT_BASE, NAME_REGION_SLOT_BASE, NAME_UID_BASE};
 pub use retail::{
     AllocationSpace, FIRST_CUSTOM_BOX_SLOT, FIRST_CUSTOM_REGION_SLOT, RETAIL_BOX_SLOT_FIRST,
     RETAIL_BOX_SLOT_LAST, RETAIL_REGION_NAMES, RETAIL_REGION_SLOT_COUNT, SIMODER_CITY_UID_BASE,
@@ -146,7 +144,7 @@ pub struct AllocationState {
     pub region_slots: BTreeMap<String, u32>,
     /// Pinned per-city environment groups keyed by `"<region>/<city>"`.
     pub environments: BTreeMap<String, u32>,
-    /// Pinned per-city uids keyed by `"<region>/<city>"`. A map that is numbered by its id also
+    /// Pinned per-city uids keyed by `"<region>/<city>"`. A map that is numbered by its name also
     /// pins its Great Work uids here, keyed by `"<region>/great-work.<index>"`.
     pub city_uids: BTreeMap<String, u32>,
     /// Pinned per-city box slots keyed by `"<region>/<city>"`.
@@ -164,9 +162,9 @@ impl AllocationState {
             if let Some(slot) = region.region_slot {
                 next.region_slots.insert(region.region.clone(), slot);
             }
-            if region.numbered_by_map_id {
+            if region.numbered_by_name {
                 for (index, &uid) in region.great_work_uids.iter().enumerate() {
-                    let key = map_id::great_work_key(&region.region, index);
+                    let key = name_numbers::great_work_key(&region.region, index);
                     next.city_uids.insert(key, uid);
                 }
             }
@@ -220,8 +218,6 @@ pub struct RegionAllocationRequest {
     /// box uids after their city uids. Unpinned/custom regions keep the Simoder namespace
     /// allocation.
     pub shared_plot: bool,
-    /// Text id (`region.toml` `mapId`) from which the numbers of a new map follow.
-    pub map_id: Option<String>,
 }
 
 /// One allocated city: its Simoder-owned identities and declared extents.
@@ -258,8 +254,9 @@ pub struct AllocatedRegion {
     /// slots or failed allocation). Globally unique against all city and Great Work uids of the
     /// batch; each value is in `1..=MAX_SITE_UID`.
     pub great_work_uids: Vec<u32>,
-    /// Whether the numbers follow from the map's id.
-    pub numbered_by_map_id: bool,
+    /// Whether the numbers follow from the names of the region and its cities, so that they are the
+    /// same on every PC. `false`: they are local to this PC.
+    pub numbered_by_name: bool,
     /// Index into [`RegionFrameworkReport::conflicts`] when the region failed.
     pub conflict: Option<usize>,
 }

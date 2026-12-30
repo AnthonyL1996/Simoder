@@ -105,12 +105,15 @@ claim-map change in this pass.
 
 
 
-### A map can have a text id that gives every PC the same numbers (`mapId`)
+### A map gets the same numbers on every PC
 
-Region slots, city uids, environments and Great Work uids were given out in install order, so two PCs
-could number the same city differently. With the optional `mapId` in `region.toml` they follow from
-that id and the city names. Maps without it, and maps that a PC already numbered, keep their numbers.
-See [region-mods.md](formats/region-mods.md#mapid). Covered by unit tests; not run in the game.
+Region slots, city uids, box slots, environments and Great Work uids of custom maps were given out in
+install order, so two PCs could number the same city differently. They now follow from the names of
+the region and its cities. Maps that a PC already numbered keep their numbers, and so does a map that
+clashes with another one: it gets local numbers as before, and is never refused for it.
+`schema4-region-mounted` ends with `numbers=name` or `numbers=local`. No new key in `region.toml`.
+See [region-mods.md](formats/region-mods.md#numbers-from-the-names). Covered by unit tests; not run
+in the game, which has not been shown to accept numbers this high.
 
 ### Crash window without PowerShell
 

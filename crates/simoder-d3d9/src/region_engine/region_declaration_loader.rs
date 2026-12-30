@@ -999,16 +999,6 @@ fn apply_schema4_batch(
                 rejection.rule().as_str(),
                 &format!("{}: {}", rejection.location(), rejection.message()),
             ),
-            RegionFailure::Allocation(conflict)
-                if matches!(conflict.kind, ConflictKind::MapId { .. }) =>
-            {
-                report.record_failure(
-                    &failed.mod_id,
-                    Some(&failed.region_id),
-                    conflict.id(),
-                    &conflict.resolution,
-                );
-            }
             _ => report.record_failure(
                 &failed.mod_id,
                 Some(&failed.region_id),

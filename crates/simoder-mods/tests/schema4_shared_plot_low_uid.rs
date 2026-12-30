@@ -138,7 +138,6 @@ fn allocated_low_uid_shared_plot_plans_retail_region_unit_table() {
             .collect(),
         great_work_count: region.map.as_ref().map_or(0, |map| map.great_works.len()),
         shared_plot: region.shared_plot.is_some(),
-        map_id: None,
     };
     let report = allocate_regions(&[request], &pinned_confluence_state());
     assert!(

@@ -164,31 +164,6 @@ name = "superflat"
 | `icon` | string? | optional mod-relative PNG asset path |
 | `[imageSlots]` | table role → path | optional; roles must be dictionary `ui.*` roles; paths are safe mod-relative asset paths |
 | `widthMeters`, `heightMeters` | integer | one of `{2048, 4096, 8192, 32768}`; **square in v1** (axes are separate fields so a future rectangular extent needs no schema change) |
-| `mapId` | string? | optional text id of `[A-Za-z0-9._-]`, such as `"poznan"`; gives the map the same numbers on every PC, see below |
-
-### `mapId`
-
-The game needs numbers for a region and its cities. Without `mapId` Simoder counts up in the order in
-which maps were installed, so two PCs can number the same city differently. With it, the numbers
-follow from the id and the city name, which online play needs.
-
-- A number is `start + SHA-256("simoder-map-id-v1/<mapId>/<item>") mod size`, with the first eight
-  bytes of the hash read big-endian. `<item>` is `region` (region slot, `16384..=0x000F_FFFF`),
-  `city/<name>` or `great-work/<index>` (uids, `100000..1000000`). When two items of one map get the
-  same uid, the later one takes the next; cities by name come first. A city's environment is
-  `0x5350_0000` plus its uid. Box slots, which only count inside a region, are given out as
-  without an id; they can differ between PCs when a city was added after the release.
-- **A map that this PC numbered before without the id keeps its numbers**, so cities people already
-  play stay as they are. Such a PC doesn't match the others; a server must compare the numbers.
-  Without `region_slots.toon` and `allocation-state.toon` Simoder can't know them, and the id counts.
-- A new map is refused with the conflict `map-id` when another map, also one that was removed, has
-  one of its numbers. The other map keeps it. For two maps with ten numbers each the chance is
-  about 1 in 9,000.
-- Choose the id before the first release and never change it, nor the names of the region and
-  cities or the order of the Great Works.
-- `mapId` can't be combined with `shared-plot.toml` or with a city name that starts with
-  `great-work.` (`invalid-manifest`). Simoder versions without `mapId` refuse the map
-  (`unknown-field`).
 
 Retail region names are reserved (`retail-name-collision`); the canonical catalogue is
 `RETAIL_REGION_NAMES` in `schema4/allocation/retail.rs`.
@@ -677,8 +652,9 @@ directory (`region_slots.toon`, `allocation-state.toon`; see [Allocation](#alloc
 ## Allocation (slots, environments, uids, box slots)
 
 A Schema 4 mod declares names and geometry only; slots, city environments, city uids and box
-slots are Simoder-owned and allocated deterministically (`schema4/allocation`). The table shows a map
-without [`mapId`](#mapid).
+slots are Simoder-owned and allocated deterministically (`schema4/allocation`). A map normally gets
+[numbers from its names](#numbers-from-the-names); the table shows the local numbers that it gets
+otherwise.
 
 | identity | space | allocation |
 | --- | --- | --- |
@@ -694,11 +670,34 @@ uids are globally unique across the batch (a shared-plot region reserves
 `[1024, SHARED_PLOT_LOW_UID_BLOCK_END)` for its table, so other regions start their low uids at
 `SHARED_PLOT_LOW_UID_BLOCK_END`).
 
+### Numbers from the names
+
+The game needs numbers for a region and its cities. Online play needs every PC to give a map the same
+ones, whatever other maps it has, so they follow from the region name and the city names.
+
+- A number is `start + SHA-256("simoder-region-numbers-v1/<region>/<item>") mod size`, with the first
+  eight bytes of the hash read big-endian. `<item>` is `region` (region slot,
+  `16384..=0x000F_FFFF`), `city/<name>` or `great-work/<index>` (uids, `100000..1000000`). When two
+  items of one map get the same uid, the later one takes the next; cities by name come first. A
+  city's environment is `0x5350_0000` plus its uid, and its box slot is its uid.
+- **Some maps get local numbers instead**, from the table above, and can differ between PCs:
+  - a map that this PC numbered before in another way; cities people already play stay as they are;
+  - a map that needs a number that another map on this PC has, also one that was removed. For two maps
+    with ten uids each the chance is about 1 in 9,000;
+  - a map with `shared-plot.toml`, or with a city name that starts with `great-work.`.
+- The log line `schema4-region-mounted` ends with `numbers=name` or `numbers=local`. A server must
+  still compare the numbers and the map itself: two unrelated maps with the same names get the same
+  numbers.
+- After a release, don't change the names of the region and cities or the order of the Great Works.
+  A city that is added later doesn't change the others, unless two uids of the map clash.
+- Whether the game accepts region slots and uids this high in every situation has not been tested.
+
+### Conflicts and persistence
+
 Conflicts are explicit and **first-wins**: the earlier claim keeps its allocation and stays active;
 the losing region is `Failed` with a typed `AllocationConflict` (winner, loser, contested id, both
 resolutions). `ConflictKind` ids: `region-name`, `retail-name`, `retail-slot`, `region-slot`,
-`region-slot-range`, `box-slot`, `environment`, `city-uid`, `uid-range`, `shared-plot-uid`,
-`map-id`.
+`region-slot-range`, `box-slot`, `environment`, `city-uid`, `uid-range`, `shared-plot-uid`.
 Retail-name, retail-slot, `region-slot-range` and `shared-plot-uid` collisions have no winner (the
 region is refused; the retail position stays untouched). Nothing is silently remapped into a retail
 range and no retail environment/uid/box is ever written. The report line is
@@ -725,9 +724,9 @@ Persistence:
   slot policy.
 - `allocation-state.toon` (runtime state dir; schema `simoder.schema4.allocation-state.v1`, strict
   TOON, `deny_unknown_fields`) pins `environments`, `cityUids` and `boxSlots` as
-  `"<region>/<city>" → id` maps, at most `4096` pins. A map numbered by its `mapId` also pins its
-  Great Work uids in `cityUids`, as `"<region>/great-work.<index>"`. Region slots are **not** stored there (they
-  stay with `region_slots.toon`). Writes are atomic and changed-only.
+  `"<region>/<city>" → id` maps, at most `4096` pins. A map numbered by its names also
+  pins its Great Work uids in `cityUids`, as `"<region>/great-work.<index>"`. Region slots are **not**
+  stored there (they stay with `region_slots.toon`). Writes are atomic and changed-only.
 - Unreadable `region_slots.toon` → one error, nothing is assigned/applied. Unreadable or malformed
   `allocation-state.toon` → one error; the schema-4 batch is skipped (no assignment), legacy
   declarations still apply and the bad file is not overwritten.
