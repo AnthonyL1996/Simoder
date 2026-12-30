@@ -300,7 +300,7 @@ fn load_result_failure_names_the_pending_cause_or_stays_unattributed() {
                  registered=0x{CUSTOM_ENV:08X} ids=region=25 detail=\"{}\"",
             LoadFailureReason::UnknownStateEnvironment.hint()
         )),
-        "{fallback}"
+        "fallback load-result line must carry the resolved fallback fields"
     );
     let absent_cause = state_header_failure_cause(0, false, &[]).expect("absent cause");
     let absent = load_result_line_with_cause(2, None, None, Some(&absent_cause));
@@ -309,7 +309,7 @@ fn load_result_failure_names_the_pending_cause_or_stays_unattributed() {
             "code=102 reason=no-environment-source env=none registered=none \
                  ids=region=unknown detail=\""
         ),
-        "{absent}"
+        "absent-environment load-result line must carry the absent environment fields"
     );
     assert_eq!(
         load_result_line_with_cause(0, Some(8), Some(1026), Some(&fallback_cause)),
@@ -848,7 +848,7 @@ fn refused_custom_state_records_ring_pending_and_forced_failure_result() {
         "ids=region=42 city=1030",
         "retail fallback refused",
     ] {
-        assert!(line.contains(needle), "missing {needle} in {line}");
+        assert!(line.contains(needle), "load-result line is missing {needle}");
     }
     assert_eq!(
         load_result_for_refusal(0, Some(&refusal)),

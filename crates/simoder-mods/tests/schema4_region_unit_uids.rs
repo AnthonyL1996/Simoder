@@ -96,7 +96,7 @@ fn adjacent_regions_have_disjoint_region_and_city_internal_unit_uids() {
         for uid in &site_uids {
             assert!(
                 region_uids.contains(uid),
-                "region {label}: site uid 0x{uid:08X} is a region plot-anchor/Great-Work unit"
+                "region {label}: site uid must be a region plot-anchor/Great-Work unit"
             );
         }
         let internal_region: Vec<u32> = region_uids
@@ -108,15 +108,14 @@ fn adjacent_regions_have_disjoint_region_and_city_internal_unit_uids() {
             internal_region
                 .iter()
                 .all(|uid| *uid >= base && *uid < base + 256),
-            "region {label}: region internal uids {internal_region:08X?} must lie in [{base:08X}, {:08X})",
-            base + 256
+            "region {label}: region internal uids must lie in the region internal sub-block"
         );
         for city in output.cities.iter().flatten() {
             let city_uids = tail_uids(city);
             for uid in &site_uids {
                 assert!(
                     city_uids.contains(uid),
-                    "region {label}: city state references site uid 0x{uid:08X}"
+                    "region {label}: city state must reference every site uid"
                 );
             }
             let internal_city: Vec<u32> = city_uids
@@ -128,8 +127,7 @@ fn adjacent_regions_have_disjoint_region_and_city_internal_unit_uids() {
                 internal_city
                     .iter()
                     .all(|uid| *uid >= city_base && *uid < city_base + 256),
-                "region {label}: city internal uids {internal_city:08X?} must lie in [{city_base:08X}, {:08X})",
-                city_base + 256
+                "region {label}: city internal uids must lie in the city internal sub-block"
             );
         }
     }

@@ -1448,7 +1448,7 @@ regionGroup = "greatWorkConnected"  # auto: "greatWorkConnected" (default) | "al
   polyline passing through a junction and the same arms authored as separate polylines in the
   same order produce the same path set. The v6 wire encoding itself is delegated to the upstream
   `sc-map` crate (`encode_paths_smooth` for Smooth tangents, `encode_paths` for Chord), pinned to
-  public `fluffy-open-scp` rev `0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02`; this crate supplies
+  the workspace's public `fluffy-open-scp` revision; this crate supplies
   input validation with route/vertex locations, mode-aware 2D canonicalisation, the junction
   split, and the decoder. **Roads-only byte identity:** legacy `highway`/`connector` authoring
   (no rail/water paths, no new fields) reproduces the pre-transport path-set bytes; a committed
