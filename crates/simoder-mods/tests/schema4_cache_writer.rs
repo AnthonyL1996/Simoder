@@ -451,18 +451,18 @@ fn a_synthesis_contract_change_publishes_into_a_new_directory() {
 }
 
 #[test]
-fn synthesizer_revision_v16_covers_forest_map_rail_portal_and_region_units() {
-    assert_eq!(SYNTHESIZER_REVISION, "schema4-synthesis-v17");
+fn synthesizer_revision_v18_covers_highway_junction_and_trade_pairs() {
+    assert_eq!(SYNTHESIZER_REVISION, "schema4-synthesis-v18");
     let root = tempfile::tempdir().expect("temp dir");
     let mounted = mount_one(root.path(), "simoder.revision");
     assert_eq!(mounted.cache_key.synthesizer_revision, SYNTHESIZER_REVISION);
     assert_eq!(mounted.manifest.synthesizer_revision, SYNTHESIZER_REVISION);
-    // A v15 receipt/key cannot address the v16 payload slot: the revision participates in the
+    // A v17 receipt/key cannot address the v18 payload slot: the revision participates in the
     // cache key, so the derived directory differs for the same source tree.
     let mut old = mounted.clone();
-    old.cache_key.synthesizer_revision = "schema4-synthesis-v15";
+    old.cache_key.synthesizer_revision = "schema4-synthesis-v17";
     old.cache_directory = derived_cache_directory(root.path(), &old.mod_id, &old.cache_key)
-        .expect("v15 cache directory");
+        .expect("v17 cache directory");
     assert_ne!(old.cache_directory, mounted.cache_directory);
 }
 

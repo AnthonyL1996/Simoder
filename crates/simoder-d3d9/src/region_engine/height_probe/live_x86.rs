@@ -12,43 +12,63 @@ use super::{
 };
 use crate::win32_hook_util::{main_module_base, read_struct};
 
-const IMAGE_PREFIXES: &[(u32, &[u8])] = &[
-    (0x0023_82A0, &[0xA1, 0xF0, 0x13, 0xFE, 0x00, 0xC3]),
-    (0x0023_82B0, &[0xA1, 0xF4, 0x13, 0xFE, 0x00, 0xC3]),
-    (
-        0x007E_F320,
-        &[
+/// Expected `SimCity.exe 10.3.6.0` code prologue / byte signature for fail-closed probe safety.
+struct ImageSignature {
+    _name: &'static str,
+    rva: u32,
+    expected: &'static [u8],
+}
+
+/// Verified `SimCity.exe 10.3.6.0` RVAs and entry bytes consulted by the live height/water probe.
+const IMAGE_PREFIXES: &[ImageSignature] = &[
+    ImageSignature {
+        _name: "cGFxGameGetter",
+        rva: 0x0023_82A0,
+        expected: &[0xA1, 0xF0, 0x13, 0xFE, 0x00, 0xC3],
+    },
+    ImageSignature {
+        _name: "cTerrainSystemGetter",
+        rva: 0x0023_82B0,
+        expected: &[0xA1, 0xF4, 0x13, 0xFE, 0x00, 0xC3],
+    },
+    ImageSignature {
+        _name: "cTerrainGfx::PointSamplePhysicsHeight",
+        rva: 0x007E_F320,
+        expected: &[
             0x83, 0xC1, 0x48, 0xE8, 0xA8, 0xD8, 0xFF, 0xFF, 0x85, 0xC0, 0x75, 0x0F,
         ],
-    ),
-    (
-        0x007E_FDD0,
-        &[
+    },
+    ImageSignature {
+        _name: "cTerrainGfx::PointSampleOriginalHeight",
+        rva: 0x007E_FDD0,
+        expected: &[
             0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF, 0x68, 0xA8, 0x21, 0xC5, 0x00,
         ],
-    ),
-    (
-        0x0024_0450,
-        &[
+    },
+    ImageSignature {
+        _name: "cTerrainGfx::GetWaterLevel",
+        rva: 0x0024_0450,
+        expected: &[
             0x51, 0x80, 0xB9, 0x90, 0x79, 0x02, 0x00, 0x00, 0x74, 0x12, 0xF3, 0x0F, 0x10, 0x81,
             0xC4, 0x52,
         ],
-    ),
-    (
-        0x007F_A6FC,
-        &[
+    },
+    ImageSignature {
+        _name: "cTerrainGfx::OriginalTileExtentLoad",
+        rva: 0x007F_A6FC,
+        expected: &[
             0xF3, 0x0F, 0x10, 0x05, 0xD4, 0x50, 0xDA, 0x00, 0x83, 0xC4, 0x18,
         ],
-    ),
+    },
 ];
 
 static IMAGE_MATCH: OnceLock<bool> = OnceLock::new();
 
 fn image_matches(base: u32) -> bool {
     *IMAGE_MATCH.get_or_init(|| {
-        IMAGE_PREFIXES.iter().all(|(rva, expected)| {
-            let start = base.wrapping_add(*rva) as usize;
-            expected
+        IMAGE_PREFIXES.iter().all(|sig| {
+            let start = base.wrapping_add(sig.rva) as usize;
+            sig.expected
                 .iter()
                 .enumerate()
                 .all(|(i, &byte)| read_struct::<u8>(start.wrapping_add(i)) == Some(byte))
@@ -658,6 +678,33 @@ fn resolve_loaded_terrain_gfx() -> Option<(u32, u32)> {
         return None;
     }
     Some((base, terrain_gfx))
+}
+
+/// Synchronously report whether retail `cTerrainGfx` currently has a non-regional city terrain
+/// loaded (`m_loaded` at `+0x27990` is true and `m_regional` at `+0x27995` is false).
+///
+/// Returns `Some(true)` inside a live loaded city, `Some(false)` when terrain is unloaded or
+/// showing Region View, and `None` when the main module base is unavailable or does not match
+/// the verified `10.3.6.0` image prefixes.
+pub(super) fn live_city_terrain_active() -> Option<bool> {
+    let base = main_module_base()?;
+    if !image_matches(base) {
+        return None;
+    }
+    let terrain_sys = read_struct::<u32>(base.wrapping_add(0x00BE_13F4) as usize).unwrap_or(0);
+    if terrain_sys == 0 {
+        return Some(false);
+    }
+    let terrain_gfx = read_struct::<u32>(terrain_sys.wrapping_add(0x18) as usize).unwrap_or(0);
+    if terrain_gfx == 0 {
+        return Some(false);
+    }
+    let m_loaded = read_struct::<u8>(terrain_gfx.wrapping_add(0x27990) as usize).unwrap_or(0) != 0;
+    if !m_loaded {
+        return Some(false);
+    }
+    let m_regional = read_struct::<u8>(terrain_gfx.wrapping_add(0x27995) as usize).unwrap_or(0) != 0;
+    Some(!m_regional)
 }
 
 /// Read the live per-city sea-level plane (`cTerrainGfx+0x252C4`) when terrain is loaded.

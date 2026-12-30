@@ -17,6 +17,47 @@ current build instructions.
 
 ## Unreleased — 0.4.1 (fix)
 
+### Highway junction and trade links for every connected city pair
+
+**Problem.** In road-authored regions the zone tools stayed locked after the player joined the
+highway, because no synthesized city state held a highway junction (`0xCDC29DB0`). Trade links also
+broke in road components of more than two cities: the two cities of a pair used different link ids,
+one city could hold the same id twice, and the region state had no pair markers for them.
+
+**Fix.**
+
+- Every city state with authored roads gets one junction. Where a city spur or access piece leaves
+  the highway, it stands on that node, and the road portal moves out to the first crossing at 800 m or more
+  (`RoadNetwork::highway_entry`), as in the retail first states. With the two units close together,
+  most bought power did not reach the buildings of a new city. A road without such a node gets the junction 60 m
+  outside the city border, or nearer when the road ends sooner, and keeps its portal
+  (`RoadNetwork::highway_junction`); bought power and water may not arrive there. Synthesis fails
+  with `MissingHighwayJunction` if there is no place for it.
+- Link id, region pair marker and trade-table round now all follow the XOR of the two binding
+  indices (`trade_pair_family`), and every road-connected pair gets its two pair markers. The
+  portal hub leads to the `CD` neighbour, or to the first connected city.
+- A region anchor lists only its own pair markers, after its plot auxiliaries.
+- The region upgrade leaves the junction and the road portal of saved cities alone; a full reset or a
+  new region brings them. If a link in any saved city
+  clashes with the new ids, the whole region keeps its links and gets no new links or pair
+  markers. A full reset gives such a region the new links. Without one, a city that is first
+  founded later in such a region starts with the new ids while its neighbours keep the old ones.
+- The region upgrade gives added units uids that the save doesn't use yet; they could repeat the uid
+  of a unit made during play. It matches portals by place, because the game rewrites
+  their site bin, and it adds the connections from saved units to the new ones.
+
+**Verification.** The `simoder-mods` and `simoder-formats` tests pass, including four that failed
+before this change. The junction and road-portal places, and the marker layout for one city pair,
+were tried in the live game by patching the states outside Simoder: in one new city, 243 of 249
+buildings got bought power and 243 bought water. The game's carriers needed up to 55 ticks there. A
+patched copy of an existing city did not load, for an unknown reason. **Not yet proven live:** states made by this code, a highway without a crossing,
+regions with every pair linked, and an upgraded save. The `REGION_A_FULL`, `CITY_A_FULL_0` and
+`CITY_B_FULL_0` SHA-256 pins in `schema4_egb_state` only run with installed game data and must be
+refreshed there.
+
+**Cache.** `SYNTHESIZER_REVISION` bumps `schema4-synthesis-v17` → `v18`, and
+`REGION_UPGRADE_SYNTHESIS_VERSION` 3 → 4.
+
 ### Region-view city plots follow the real city footprint (Poznań 4/8 km)
 
 **Context.** After the claim-map plate fix, the Product Owner reported that in the 3D region view
@@ -63,6 +104,16 @@ Region slots, city uids, environments and Great Work uids were given out in inst
 could number the same city differently. With the optional `mapId` in `region.toml` they follow from
 that id and the city names. Maps without it, and maps that a PC already numbered, keep their numbers.
 See [region-mods.md](formats/region-mods.md#mapid). Covered by unit tests; not run in the game.
+
+### Crash window without PowerShell
+
+The crash window opens in its own process as before, but that process is now `rundll32.exe` with this
+`d3d9.dll` (entry `SimoderCrashReportW`), like the TypeScript compiler worker. It shows the existing
+native window with the copy, crash folder, logs and close buttons. Before, Simoder wrote
+`crash-viewer.ps1` and started a hidden PowerShell with `-ExecutionPolicy Bypass`; on a PC that
+blocks PowerShell no window appeared. When the crash folder can't be written, "Open Crash Folder"
+opens the fallback folder that holds the report. The buttons can be reached with Tab, and the two
+folder buttons no longer hold the window's lock while a folder opens.
 
 ### City-state water table derives from `eco.png` groundwater (Poznań R9)
 
@@ -259,7 +310,7 @@ footprint (an 8 km city in an 8 km region = 1000x562, in 16 km = 500x281, in 32 
 region = 63x35; a marker with a zero footprint on either axis keeps the retail 100x64 marker; a
 region-filling city aligns with the map frame; partial markers stay
  on the retail plate anchor; see
- [Icon scaling](../formats/region-mods.md#region-map-geometry-and-icons-map)). Retail templates
+ [Icon scaling](formats/region-mods.md#region-map-geometry-and-icons-map)). Retail templates
  are not resized. The retail
 
 ### 128-side regional site-0 state restored after the engine's save (Poznań R8)

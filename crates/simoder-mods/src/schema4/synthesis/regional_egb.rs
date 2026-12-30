@@ -32,7 +32,9 @@
 //!    `RegionConnectivity` (missing explicit junction vertices, portal off road, external mismatch).
 //! 3. Per synthesized city, [`RoadNetwork::portal_rotation`], [`RoadNetwork::portal_elevation`]
 //!    and [`RoadNetwork::edge_marker`] produce the portal/marker transforms and their path-resolved
-//!    `z`; the marker box is the city's own half extent
+//!    `z`. [`RoadNetwork::highway_entry`] then puts the highway junction on the city's entry node
+//!    and moves the portal unit out along the highway; a road without such a node keeps the
+//!    portal and gets [`RoadNetwork::highway_junction`]. The marker box is the city's own half extent
 //!    ([`RegionCityPlacement::box_half_meters`], e.g. `[2048, 2048]` for a 4 km city and
 //!    `[4096, 4096]` for an 8 km city), so a portal road ending at the city's own border always
 //!    yields a marker. A city whose portal road never reaches its box border is a fail-closed
@@ -51,9 +53,9 @@
 //! `roads`/`rail`/`waterways`/`portals`/`edge_markers` <- `RegionRoads`; `connectivity` <- `RegionConnectivity`
 //! (`city_components`, `great_work_components`, `city_reaches_external`,
 //! `great_work_reaches_external`). The plan pipeline (`plan.rs::regional_egb_for`) passes `bound`,
-//! `great_work_uids`, per-city box half extents and `UnitOptions::minimal()`.
+//! `great_work_uids`, per-city box half extents and `UnitOptions::full()`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
@@ -63,10 +65,13 @@ use crate::schema4::{
 };
 
 use super::pathset::PathSetError;
-use super::region_units::{SharedPlotDescriptor, SharedPlotError, shared_plot_region_unit_table};
+use super::region_units::{
+    SHARED_PLOT_ANCHOR_ID, SharedPlotDescriptor, SharedPlotError, is_pair_marker_id,
+    shared_plot_region_unit_table,
+};
 use super::road_network::{
-    ConnectivityExpectation, EDGE_MARKER_INSET_METERS, ROAD_PORTAL_ID, RailSpec, RoadNetwork,
-    RoadNetworkError, RoadSpec, WaterwaySpec,
+    ConnectivityExpectation, EDGE_MARKER_INSET_METERS, EdgeMarkerLocal, ROAD_PORTAL_ID, RailSpec,
+    RoadNetwork, RoadNetworkError, RoadSpec, WaterwaySpec,
 };
 use super::state::StateError;
 use super::state_tail::{HIGHWAY_ENTRY_ID, encode_highway_path_set};
@@ -75,7 +80,7 @@ use super::unit_tables::{
     UnitOptions, UnitPlanError, city_unit_table, donor_city_units_for_region_city,
     region_unit_table,
 };
-use super::units::{SparseUnitTable, UnitError};
+use super::units::{SparseUnitTable, UnitError, UnitRecord};
 
 /// One authored RoadPortal, in region-page metres and bound to a city index.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,10 +136,8 @@ pub struct RegionalEgbInput {
     pub edge_markers: Vec<EdgeMarkerSpec>,
     /// Authored road-component partition and external flags.
     pub connectivity: ConnectivitySummary,
-    /// Unit tier options. `plan_region`/mount always passes [`UnitOptions::minimal`] (Tier R1 +
-    /// core city units); [`UnitOptions::full`] (Tier R2 pair markers + Tier C2 other-city links)
-    /// is exposed for library callers and the offline verifier only — no plan or mount setting
-    /// selects it.
+    /// Unit tier options. `plan_region`/mount always passes [`UnitOptions::full`] (Tier R2 pair
+    /// markers + Tier C2 other-city links); [`UnitOptions::minimal`] leaves both out.
     pub options: UnitOptions,
     /// Default road elevation (`z`) for paths without `zMeters` and ground-level units (Fixtures:
     /// `-846.0`). A RoadPortal's `z` resolves from the attached road path at the portal and a city
@@ -256,6 +259,13 @@ pub enum EgbError {
         "city {city} has no road edge-marker placement: its portal road does not reach the city box border"
     )]
     MissingEdgeMarker {
+        /// City index.
+        city: usize,
+    },
+    /// The city's portal road has no point on or outside the city box border for the highway
+    /// junction.
+    #[error("city {city} has no highway-junction placement on its portal road")]
+    MissingHighwayJunction {
         /// City index.
         city: usize,
     },
@@ -559,10 +569,18 @@ fn build_regional_egb_inner(
             cities: vec![None; city_count],
         });
     }
-    // City tails.
-    let mut city_tails = Vec::with_capacity(city_count);
-    for city_index in 0..city_count {
-        let city = cities[city_index];
+    // City tails: pass 1 resolves every city's road/rail portals in region space so pass 2 can
+    // place each road-connected Tier C2 link's remote RoadPortal/RailPortal at the target city's
+    // portal in own-city local coordinates (matching retail EP1 Confluence).
+    struct ResolvedCityTail {
+        entry: super::road_network::CityRoadEntry,
+        rail_portal: Option<([f32; 3], [f32; 9])>,
+        interchange_markers: Vec<([f32; 3], [f32; 9])>,
+    }
+    let mut resolved_cities = Vec::with_capacity(city_count);
+    let mut city_road_portals = Vec::with_capacity(city_count);
+    let mut city_rail_portals = Vec::with_capacity(city_count);
+    for (city_index, &city) in cities.iter().enumerate() {
         let origin = [city.x_meters, city.y_meters];
         let portal_region = portal_positions[city_index];
         let portal_local = [portal_region[0] - origin[0], portal_region[1] - origin[1]];
@@ -572,23 +590,64 @@ fn build_regional_egb_inner(
         let portal_elevation = network
             .portal_elevation(origin, portal_local)
             .unwrap_or(input.road_elevation);
-        let marker = network
-            .edge_marker(origin, portal_region, city.box_half_meters)
-            .ok_or(EgbError::MissingEdgeMarker { city: city_index })?;
-        let edge_markers = [marker];
+        // Resolve edge marker, highway junction and road portal from one portal-trail walk.
+        let authored_portal = EdgeMarkerLocal {
+            position: [portal_local[0], portal_local[1], portal_elevation],
+            rotation: portal_rotation,
+        };
+        let entry = network
+            .resolve_city_entry(origin, portal_region, city.box_half_meters, authored_portal)
+            .ok_or_else(|| {
+                if network
+                    .edge_marker(origin, portal_region, city.box_half_meters)
+                    .is_none()
+                {
+                    EgbError::MissingEdgeMarker { city: city_index }
+                } else {
+                    EgbError::MissingHighwayJunction { city: city_index }
+                }
+            })?;
         let rail_portal = network.rail_portal_placement(origin, city.box_half_meters);
-        let interchange_markers = network.interchange_marker_placements(origin, city.box_half_meters);
+        let interchange_markers =
+            network.interchange_marker_placements(origin, city.box_half_meters);
+        city_road_portals.push(EdgeMarkerLocal {
+            position: [
+                origin[0] + entry.portal.position[0],
+                origin[1] + entry.portal.position[1],
+                entry.portal.position[2],
+            ],
+            rotation: entry.portal.rotation,
+        });
+        city_rail_portals.push(rail_portal.map(|(pos, rot)| {
+            ([origin[0] + pos[0], origin[1] + pos[1], pos[2]], rot)
+        }));
+        resolved_cities.push(ResolvedCityTail {
+            entry,
+            rail_portal,
+            interchange_markers,
+        });
+    }
+    let mut city_tails = Vec::with_capacity(city_count);
+    for (city_index, resolved) in resolved_cities.into_iter().enumerate() {
+        let city = cities[city_index];
+        let origin = [city.x_meters, city.y_meters];
+        let edge_markers = [resolved.entry.edge_marker];
+        let highway_junction = resolved.entry.junction;
+        let portal = resolved.entry.portal;
         let mut units = city_unit_table(&CityUnitInputs {
             city_index,
             cities: &cities,
             great_works: &great_works,
             graph,
             road_elevation: input.road_elevation,
-            portal_position: [portal_local[0], portal_local[1], portal_elevation],
-            portal_rotation,
-            rail_portal,
-            interchange_markers: &interchange_markers,
+            portal_position: portal.position,
+            portal_rotation: portal.rotation,
+            rail_portal: resolved.rail_portal,
+            interchange_markers: &resolved.interchange_markers,
             edge_markers: &edge_markers,
+            highway_junction: Some(highway_junction),
+            city_road_portals: &city_road_portals,
+            city_rail_portals: &city_rail_portals,
             options: input.options,
         })?;
         if let Some((_, city_base)) = internal_bases {
@@ -745,4 +804,87 @@ pub fn build_shared_plot_region_units(
     descriptor: &SharedPlotDescriptor,
 ) -> Result<SparseUnitTable, EgbError> {
     Ok(shared_plot_region_unit_table(descriptor)?)
+}
+
+/// Real region `site-0` unit UIDs extracted from an encoded unit table for `08068AEE` routing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteUnitUids {
+    /// `(target_city_uid, partner_city_uid) -> pair_marker_unit_uid` (`0x98222E38..=3F`).
+    pub pair_markers: BTreeMap<(u32, u32), u32>,
+    /// `city_uid -> route_controller_uid` (`0x7C69400A`) for `AAAAAAA2` rows.
+    pub route_controllers: BTreeMap<u32, u32>,
+    /// `city_uid -> region_group_aux_uid` (`0xDA9FC2BA`) for `EEEEEEE2` rows.
+    pub region_group_aux: BTreeMap<u32, u32>,
+}
+
+/// Extract real region `site-0` unit UIDs (`0x98222E38..3F` pair markers, `0x7C69400A` route
+/// controllers, and `0xDA9FC2BA` Great-Work/region-group auxiliaries) from an encoded unit table.
+///
+/// Each unit is matched to its connected `0x8C9C3F0F` plot anchor (and for pair markers, to its
+/// same-family twin's anchor) so `08068AEE` `AAAA`, `B1..B8`, and `EEEE` rows reference real
+/// region unit UIDs whenever the unit table emits them. Returns empty maps if `unit_table_bytes`
+/// cannot be parsed.
+pub fn route_unit_uids_from_unit_table(unit_table_bytes: &[u8]) -> RouteUnitUids {
+    let Ok((sparse, _)) = SparseUnitTable::parse_prefix(unit_table_bytes) else {
+        return RouteUnitUids::default();
+    };
+    let by_slot: BTreeMap<u32, &UnitRecord> = sparse
+        .slots
+        .iter()
+        .copied()
+        .zip(sparse.table.units.iter())
+        .collect();
+    let anchor_uid = |record: &UnitRecord| -> Option<u32> {
+        record.connections.iter().find_map(|slot| {
+            let connected = by_slot.get(slot)?;
+            (connected.id == SHARED_PLOT_ANCHOR_ID && connected.uid != 0).then_some(connected.uid)
+        })
+    };
+    let mut out = RouteUnitUids::default();
+    let mut used_controllers = BTreeSet::new();
+    let mut used_aux = BTreeSet::new();
+    for record in &sparse.table.units {
+        if record.uid == 0 {
+            continue;
+        }
+        if is_pair_marker_id(record.id) {
+            let Some(target_city_uid) = anchor_uid(record) else {
+                continue;
+            };
+            let Some(partner_city_uid) = record.connections.iter().find_map(|slot| {
+                let twin = by_slot.get(slot)?;
+                if twin.id != record.id || twin.uid == record.uid {
+                    return None;
+                }
+                anchor_uid(twin)
+            }) else {
+                continue;
+            };
+            if target_city_uid != partner_city_uid {
+                out.pair_markers
+                    .insert((target_city_uid, partner_city_uid), record.uid);
+            }
+        } else if record.id == simoder_formats::symbol_dictionary::REGION_UNIT_ROUTE_CONTROLLER_ID
+        {
+            if let Some(city_uid) = anchor_uid(record)
+                && !out.route_controllers.contains_key(&city_uid)
+                && used_controllers.insert(record.uid)
+            {
+                out.route_controllers.insert(city_uid, record.uid);
+            }
+        } else if record.id == simoder_formats::symbol_dictionary::REGION_UNIT_GREAT_WORK_AUX_ID
+            && let Some(city_uid) = anchor_uid(record)
+            && !out.region_group_aux.contains_key(&city_uid)
+            && used_aux.insert(record.uid)
+        {
+            out.region_group_aux.insert(city_uid, record.uid);
+        }
+    }
+    out
+}
+
+/// Map `(target_city_uid, partner_city_uid) -> pair_marker_unit_uid` from an encoded region
+/// site-0 unit table.
+pub fn pair_marker_uids_from_unit_table(unit_table_bytes: &[u8]) -> BTreeMap<(u32, u32), u32> {
+    route_unit_uids_from_unit_table(unit_table_bytes).pair_markers
 }

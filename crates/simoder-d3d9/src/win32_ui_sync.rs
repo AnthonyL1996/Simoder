@@ -1923,9 +1923,17 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
                         .is_some_and(|obs| *obs != prev_obs);
                     if let Some(obs) = reply.observation {
                         let cur_phase = &obs.phase;
-                        let in_city_view = matches!(
-                            crate::ui_patch_host::classify_ui_view_phase(cur_phase),
-                            crate::ui_patch_host::UiViewPhase::CityView
+                        let has_confirmed_city = observed_city.is_some()
+                            || (!matches!(
+                                reply.city_readiness_v1,
+                                Some(CityReadinessObservation::NotReady)
+                            ) && crate::engine_observations::observed_city_identity().is_some());
+                        let live_city_terrain =
+                            crate::region_engine::height_probe::live_city_terrain_active();
+                        let in_city_view = crate::ui_patch_host::is_live_city_view_phase(
+                            cur_phase,
+                            has_confirmed_city,
+                            live_city_terrain,
                         );
                         global_region_registry().set_city_view_active(in_city_view);
                         let mut last_view = LAST_DEV_UI_VIEW
@@ -1948,6 +1956,9 @@ pub(crate) fn on_ui_sync_tick(hwnd: usize) {
                         if phase_changed {
                             match crate::ui_patch_host::classify_ui_view_phase(cur_phase) {
                                 crate::ui_patch_host::UiViewPhase::MainMenu => {
+                                    crate::engine_observations::observe_city(
+                                        CityReadinessObservation::NotReady,
+                                    );
                                     clear_city_scope(
                                         global_region_registry(),
                                         "ui-main-menu",

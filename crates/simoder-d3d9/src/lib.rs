@@ -136,6 +136,8 @@ pub(crate) mod win32_crash;
 pub(crate) mod win32_crash_ui;
 #[cfg(windows)]
 pub(crate) mod win32_cstr;
+#[cfg(windows)]
+pub(crate) mod win32_rundll32;
 #[cfg(all(windows, not(test), feature = "dev-ui-overlays"))]
 pub(crate) mod win32_dev_ui;
 #[cfg(all(windows, not(test), not(feature = "dev-ui-overlays")))]

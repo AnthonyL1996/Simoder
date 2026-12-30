@@ -253,8 +253,8 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
     let region_table = state_units(region_state);
     assert_eq!(
         region_table.table.units.len(),
-        24,
-        "5 anchors + 3 GW sites + 6 GW aux + 10 plot aux"
+        44,
+        "5 anchors + 3 GW sites + 6 GW aux + 10 plot aux + 20 pair markers"
     );
     // Plot anchors carry the city uid, the 22 retail anchor bins and the city's region-view plot
     // scale (a 2 km anchor keeps retail flags 14 / no scale); no cluster marker family
@@ -296,7 +296,7 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
         );
     }
     // Anchor positions/z come from each city's region-terrain F0 centre; plot aux sit at y -/+
-    // 4000, z = anchor z + 800, and each anchor's last two connections are its south/north plot aux.
+    // 4000, z = anchor z + 800, and each anchor lists its south/north plot aux and then its own pair markers.
     // Anchors are emitted in binding order (lexical city-folder order), so locate each city's
     // anchor by uid and derive its plot-aux slots from its anchor slot.
     assert_eq!(mounted.cities.len(), CITIES.len());
@@ -361,9 +361,9 @@ fn fresh_poznan_shape_mount_keeps_every_region_view_uid_below_the_clamp() {
             vec![anchor_slot as u32]
         );
         assert_eq!(
-            anchor.connections[anchor.connections.len() - 2..],
+            anchor.connections[anchor.connections.len() - 6..][..2],
             [south_slot as u32, north_slot as u32],
-            "{name}: anchor links its plot auxiliaries"
+            "{name}: anchor links its plot auxiliaries, then its four pair markers"
         );
     }
     let plot_aux = region_table

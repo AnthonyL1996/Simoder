@@ -175,9 +175,11 @@ fn start_with_dll(
     let application = to_wide_null(executable.as_os_str())?;
     let mut command_line = std::ffi::OsString::from("\"");
     command_line.push(&executable);
-    command_line.push("\" \"");
-    command_line.push(dll);
-    command_line.push("\",SimoderTypeScriptCompilerW");
+    command_line.push("\" ");
+    command_line.push(crate::win32_rundll32::rundll32_arguments(
+        dll,
+        "SimoderTypeScriptCompilerW",
+    ));
     let mut command = to_wide_null(&command_line)?;
     let working = to_wide_null(system.as_os_str())?;
     // SAFETY: All pointers refer to live, initialized buffers and the inherited-handle allowlist.
@@ -311,7 +313,7 @@ fn exchange(
     response.map_err(|error| format!("TypeScript compilation failed: {error}"))
 }
 
-fn system_directory() -> Result<PathBuf, String> {
+pub(crate) fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = vec![0u16; 32768];
     // SAFETY: The buffer is writable and its size is supplied correctly.
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;

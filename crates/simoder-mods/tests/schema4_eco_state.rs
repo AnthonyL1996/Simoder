@@ -328,7 +328,7 @@ fn authored_water_mask_stays_the_claim_rating_but_eco_blue_lane_drives_the_state
     );
     assert_eq!(water_table.values, static_water.values);
     assert!(
-        !water_table.values.iter().any(|value| *value == 15_000),
+        !water_table.values.contains(&15_000),
         "the authored mask never reaches the city state water layers when eco.png is present"
     );
 }

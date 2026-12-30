@@ -163,6 +163,9 @@ fn synthesized_city_tail_carries_one_city_box_per_region_city() {
         rail_portal: None,
         interchange_markers: &[],
         edge_markers: &[],
+        highway_junction: None,
+        city_road_portals: &[],
+        city_rail_portals: &[],
         options: UnitOptions::minimal(),
     })
     .expect("synthesized city table");

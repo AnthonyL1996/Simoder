@@ -76,7 +76,7 @@ pub(super) struct StateMapRecord {
     pub(super) sum: i64,
 }
 
-/// Summary of one serialized unit record located by [`walk_state_maps`].
+/// Summary of one serialized unit record located by `walk_state_maps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateUnitSummary {
     /// Serialized slot index inside the unit table.
