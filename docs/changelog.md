@@ -30,8 +30,9 @@ unit per linked city, and the `DDDD` rows of `08068AEE` follow. A site that is n
 city has no city and can't be opened; see *Great Work of a city* in [region-mods.md](formats/region-mods.md).
 The uids of the plot and pair-marker units do not change.
 
-**Saved regions.** The region upgrade leaves the links of saved cities alone, because removing units from
-a played city is not proven to load. It reports `great-works-links-require-full-reset` for them; a full reset or a new
+**Saved regions.** The region upgrade leaves the links of saved cities alone and adds no second one, because
+removing units from a played city is not proven to load. The `EEEE` rows name the new support units, which
+a saved region state does not have; what the game does with that is unknown. The upgrade reports `great-works-links-require-full-reset` for cities whose links differ; a full reset or a new
 region brings the new links.
 
 **Verification.** `simoder-mods` and `simoder-formats` tests pass. The link count was compared with the

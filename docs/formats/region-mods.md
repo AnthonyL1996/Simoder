@@ -1312,9 +1312,9 @@ heightMeters = 2048.0             # optional reserved footprint height (default 
   identical `mapGeometry` bytes) = `[{id, name, xMeters, yMeters, widthMeters, heightMeters,
   siteUid}]`.
 - **Units/EGB:** regional unit table emits one `0x0EAA3965` site unit (`uid = allocated site_uid`)
-  and two `0xDA9FC2BA` support units per declared slot, attached or not (unattached slots connect
-  only to their support units and have no marker/trade/connectivity links); each city unit table
-  carries one `0x32324E80` proxy per slot, and attached slots also get an `0x8C214A11` link.
+  per declared slot, attached or not, and one `0xDA9FC2BA` support unit per city linked to a slot
+  (unattached slots have no support units and no trade or connectivity links); each city unit table
+  carries one `0x32324E80` proxy per slot and one `0x8C214A11` link to the city's own slot.
 
 ### `routes.toml`: roads, rail, waterways, portals, edge markers and `[trade]`
 
@@ -1483,7 +1483,8 @@ regionGroup = "greatWorkConnected"  # auto: "greatWorkConnected" (default) | "al
   roads; on equal distance to the slot declared first (`great_work_of_city`). A slot that is not the
   nearest one to any city gets no city and can't be opened in the region view. An explicit
   `[[trade.greatWorkLinks]]` that lists the city decides instead; if several do, the first slot in
-  declaration order gets the unit link. The original regions link each city to one slot at most, and the
+  declaration order gets the unit link. A city that no `[[trade.greatWorkLinks]]` lists still gets
+  the unit link to its nearest slot, but no `DDDD` row in explicit mode. The original regions link each city to one slot at most, and the
   region view opens the panel only for the first linked one.
 - **Edge markers and external access:** a component is **external** when at least one marker
   attaches to it. Authored `[[edgeMarkers]]` must lie in the outer border band — `|x| >= 0.96 *

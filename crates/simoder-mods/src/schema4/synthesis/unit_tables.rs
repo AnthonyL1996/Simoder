@@ -586,7 +586,7 @@ fn allocate_uids(units: &mut [UnitRecord]) -> Result<UnitTable, UnitPlanError> {
 /// deposit claim
 /// ratings come from [`RegionCityPlacement::deposit_ratings`], defaulting to
 /// [`ClaimRatings::ZERO`] when absent. Connections and uids are bound as documented on the module;
-/// anchor connections list component Great-Work site/aux units, the plot auxiliaries and its own
+/// anchor connections list the city's Great-Work site and aux unit, the plot auxiliaries and its own
 /// pair markers, in that order.
 ///
 /// The 155-bin `0x7C69400A` route controller and approach/junction/interchange markers of the full
@@ -1145,7 +1145,7 @@ pub fn city_unit_table(inputs: &CityUnitInputs<'_>) -> Result<UnitTable, UnitPla
                 target.x_meters - city.x_meters,
                 target.y_meters - city.y_meters,
             ];
-            let same_road_component = 
+            let same_road_component =
                 graph.city_components[target_index] == graph.city_components[city_index];
             let mut link_connections = Vec::with_capacity(if same_road_component { 4 } else { 2 });
             if same_road_component {

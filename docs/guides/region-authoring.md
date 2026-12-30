@@ -732,7 +732,8 @@ Authoring tips and rules:
   512 m of a road (no dedicated endpoint needed; the spur ends at the slot centre).
 - **One Great Work per city:** each city is linked to the attached slot nearest to its portal along the
   roads. Place and connect slots so that each one is the nearest to at least one city; a slot without a
-  city can't be opened in the region view. `[[trade.greatWorkLinks]]` chooses the slot by hand.
+  city can't be opened in the region view. `[[trade.greatWorkLinks]]` chooses the slot by hand, but
+  needs `mode = "explicit"`, so the whole trade table by hand.
 - **Edge markers / external access:** road **endpoints** in the outer 0.96 border band
   (`|x| >= 0.96 * width/2` or `|y| >= 0.96 * height/2`; 15728.64 m for a 32 km region) derive
   markers automatically. Add `[[edgeMarkers]]` (0.96 band, within 512 m of a road) for a road

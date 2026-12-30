@@ -18,9 +18,9 @@
 //!   saved city already has, the whole region keeps its links: no city gets new ones and the region
 //!   gets no new pair markers. One city must not hold two links of one type or two links to one
 //!   city, and both cities of a pair must use the same link id.
-//! - **Great Works links**: a city saved with more Great-Works links (`0x8C214A11`) than the baseline
-//!   keeps them, because removing units from a played city is not proven to load. Only a full reset
-//!   or a new region links it to its one Great Work.
+//! - **Great Works links**: a city saved with Great-Works links (`0x8C214A11`) keeps exactly those and gets
+//!   no second one, because removing units from a played city is not proven to load. Only a full
+//!   reset or a new region links it to another Great Work.
 //! - **Deposit masks**: coal/ore/oil/water maps ([`DEPOSIT_MAP_IDS`]) are tracked as opt-in
 //!   changes whose default is `true` for fresh/unplayed cities and `false` for played cities.
 //! - **Blocking changes**: dimension changes (for example `4 km -> 8 km`) or missing/unreadable
@@ -275,7 +275,7 @@ pub fn plan_region_upgrade(
     let mut cities = Vec::new();
     let mut keep_older_links = false;
     let mut missing_junction_cities: Vec<(u32, String)> = Vec::new();
-    let mut extra_great_work_link_cities: Vec<(u32, String)> = Vec::new();
+    let mut other_great_work_cities: Vec<(u32, String)> = Vec::new();
 
     for (&site_uid, (city_name, baseline_bytes)) in baseline_city_states {
         let base_layout = city_state_layout(baseline_bytes)?;
@@ -352,10 +352,11 @@ pub fn plan_region_upgrade(
             {
                 missing_junction_cities.push((site_uid, city_name.clone()));
             }
-            if site_uid != 0
-                && great_work_link_count(&saved_bytes)? > great_work_link_count(baseline_bytes)?
-            {
-                extra_great_work_link_cities.push((site_uid, city_name.clone()));
+            if site_uid != 0 {
+                let saved_works = great_work_link_sites(&saved_bytes)?;
+                if !saved_works.is_empty() && saved_works != great_work_link_sites(baseline_bytes)? {
+                    other_great_work_cities.push((site_uid, city_name.clone()));
+                }
             }
             (diff.missing, diff.slot_remap)
         } else {
@@ -423,13 +424,13 @@ pub fn plan_region_upgrade(
             ),
         });
     }
-    for (site_uid, city_name) in extra_great_work_link_cities {
+    for (site_uid, city_name) in other_great_work_cities {
         safe_changes.push(PlannedChange {
             severity: ChangeSeverity::Safe,
             city_uid: Some(site_uid),
             kind: "great-works-links-require-full-reset".to_owned(),
             summary: format!(
-                "city '{city_name}' ({site_uid}): linked to several Great Works, so only one of them can open; linking it to its own Great Work requires a full reset"
+                "city '{city_name}' ({site_uid}): the save links it to other Great Works than this version of the map does, and only the first link opens; changing that requires a full reset"
             ),
         });
     }
@@ -767,6 +768,9 @@ fn find_missing_additive_units(
             slot_remap.insert(u.slot, saved_slot);
             continue;
         }
+        if u.id == REGION_UNIT_GREAT_WORK_LINK_ID && saved_ids_by_slot.values().any(|&id| id == u.id) {
+            continue; // a city has one Great-Works link at most
+        }
         if ADDITIVE_UNIT_IDS.contains(&u.id) {
             missing.push((u.slot, u.id, u.raw));
         }
@@ -927,12 +931,15 @@ fn repeats_saved_trade_unit(
     }))
 }
 
-/// Number of city-side Great-Works link units (`0x8C214A11`) in a state.
-fn great_work_link_count(state: &[u8]) -> Result<usize, CityStateError> {
-    Ok(extract_raw_unit_records(state)?
+/// Sorted site uids of the city-side Great-Works link units (`0x8C214A11`) in a state.
+fn great_work_link_sites(state: &[u8]) -> Result<Vec<Option<i32>>, CityStateError> {
+    let mut sites: Vec<Option<i32>> = extract_raw_unit_records(state)?
         .iter()
         .filter(|unit| unit.id == REGION_UNIT_GREAT_WORK_LINK_ID)
-        .count())
+        .map(|unit| extract_site_uid_bin(&unit.raw))
+        .collect();
+    sites.sort_unstable();
+    Ok(sites)
 }
 
 /// Read the uid word (offset `8..12`) of one raw unit record.

@@ -576,12 +576,24 @@ fn upgrade_matches_pair_marker_when_twin_precedes_anchor_in_connections() {
 }
 
 #[test]
-fn a_city_linked_to_several_great_works_keeps_them_and_is_told_to_reset() {
+fn a_city_linked_to_other_great_works_keeps_them_and_is_told_to_reset() {
+    for saved_works in [vec![1034, 1035], vec![1034]] {
+        check_great_work_links_stay(&saved_works);
+    }
+}
+
+/// Upgrade a played city linked to `saved_works` with a baseline that links it to 1035 only.
+fn check_great_work_links_stay(saved_works: &[i32]) {
     let dir = tempdir().expect("tempdir");
     let link = |slot: u32, site: i32| {
         encode_unit_at(slot, 0x8C21_4A11, 300 + slot, [0.5, 0.5], Some(site), &[])
     };
-    let saved = build_state(64, 50, 1, &[link(0, 1034), link(1, 1035)]);
+    let saved = build_state(
+        64,
+        50,
+        1,
+        &(0..).zip(saved_works).map(|(slot, &site)| link(slot, site)).collect::<Vec<_>>(),
+    );
     let path = dir.path().join("1026").join("state_file_50_1000.egb");
     write_gz(&path, &saved);
     let extra = encode_unit_at(1, 0x4109_A3CE, 301, [0.5, 0.5], Some(1027), &[]);
@@ -607,7 +619,8 @@ fn a_city_linked_to_several_great_works_keeps_them_and_is_told_to_reset() {
         .filter(|unit| unit.id == 0x8C21_4A11)
         .map(|unit| unit.uid)
         .collect();
-    assert_eq!(links, vec![300, 301], "played units stay");
+    let expected: Vec<u32> = (300..).take(saved_works.len()).collect();
+    assert_eq!(links, expected, "played links stay and none is added");
     let ledger = load_region_upgrade_ledger(dir.path())
         .expect("load ledger")
         .expect("present");
