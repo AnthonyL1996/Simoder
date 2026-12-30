@@ -687,7 +687,9 @@ ones, whatever other maps it has, so they follow from the region name and the ci
   - a map with `shared-plot.toml`. Add that file before the first release: a PC that already gave
     the map numbers from its names refuses it (`shared-plot-uid`).
 - Local numbers are stored too, so a city or map that is added later doesn't move existing cities or
-  Great Works. An older Simoder version doesn't know the stored Great Work uids and gives those sites
+  Great Works (a shared plot's Great Work follows its city count). A map with `shared-plot.toml` needs
+  fixed uids from 1026 up, so a PC where local maps already have those refuses it
+  (`shared-plot-uid`). An older Simoder version doesn't know the stored Great Work uids and gives those sites
   new ones when it runs after this version.
 - A city name can't start with `great-work.` (`invalid-manifest`).
 - The log line `schema4-region-mounted` ends with `numbers=name` or `numbers=local`. A server must
