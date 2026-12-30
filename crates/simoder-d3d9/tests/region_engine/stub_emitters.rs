@@ -39,15 +39,16 @@ fn x86_stub_emitters_produce_balanced_eflags_and_exact_rel8_jumps() {
         replay_log_call(GATE.instance_reject_log)
     );
     assert_eq!(
-        &eco[eco_vanilla + 12..eco_vanilla + 16],
-        &[0xF3, 0x0F, 0x7E, 0x00],
-        "the retail replay then loads the retail grid pair"
+        &eco[eco_vanilla + 12..eco_vanilla + 22],
+        &[0xC7, 0x86, 0x4C, 0x04, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00],
+        "the vanilla branch writes retail eco_side=128 into [esi+44Ch]"
     );
     assert_eq!(
-        &eco[eco.len() - 8..],
-        &[0x66, 0x0F, 0xD6, 0x86, 0x4C, 0x04, 0x00, 0x00]
+        &eco[eco_vanilla + 22..eco_vanilla + 32],
+        &[0xC7, 0x86, 0x50, 0x04, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00],
+        "the vanilla branch writes retail eco_side=128 into [esi+450h]"
     );
-    assert_eq!(eco.len(), 73);
+    assert_eq!(eco.len(), 89);
 
     let mut f0 = Vec::new();
     emit_f0_shift_stub(&mut f0, 0xDEAD_BEEF, GATE);

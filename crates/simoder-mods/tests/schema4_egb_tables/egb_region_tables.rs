@@ -11,7 +11,7 @@ fn trade_partner_and_link_ids_follow_component_rules() {
         .map(|city| trade_partner_index(city, &paired))
         .collect();
     assert_eq!(partners, vec![1, 0, 3, 2, 5, 4]);
-    let link = |city: usize, target: usize| trade_link_unit_id(city, target, &paired);
+    let link = |city: usize, target: usize| trade_link_unit_id(city, target).unwrap();
     assert_eq!(link(0, 1), 0x4109_A3CD);
     assert_eq!(
         link(0, 2),
@@ -52,47 +52,39 @@ fn trade_partner_and_link_ids_follow_component_rules() {
     assert_eq!(link(5, 1), 0x4109_A3C8, "C2 to A2: both local 1");
     assert_eq!(link(5, 2), 0x4109_A3CB);
     assert_eq!(link(5, 3), 0x4109_A3CA);
-    // Fixture B shape: one six-city component. Partner is the cyclic next city; the remaining links
-    // take CE, CF, C8, C9 in target binding order.
-    let single = [0usize; 6];
-    let cyclic: Vec<usize> = (0..6)
-        .map(|city| trade_partner_index(city, &single))
+    // Fixture B shape: one six-city component uses the same table.
+    let single: Vec<usize> = (0..6)
+        .map(|city| trade_partner_index(city, &[0; 6]))
         .collect();
-    assert_eq!(cyclic, vec![1, 2, 3, 4, 5, 0]);
-    for (city, &partner) in cyclic.iter().enumerate() {
-        let others: Vec<usize> = (0..6)
-            .filter(|&index| index != city && index != partner)
+    assert_eq!(single, partners);
+    // Eight cities: both directions share one id and no city holds an id twice.
+    for city in 0..8 {
+        let mut ids: Vec<u32> = (0..8)
+            .filter_map(|target| {
+                let id = trade_link_unit_id(city, target);
+                assert_eq!(id, trade_link_unit_id(target, city), "{city} <-> {target}");
+                id
+            })
             .collect();
-        assert_eq!(trade_link_unit_id(city, partner, &single), 0x4109_A3CD);
-        let expected = [0x4109_A3CE, 0x4109_A3CF, 0x4109_A3C8, 0x4109_A3C9];
-        for (target, want) in others.into_iter().zip(expected) {
-            assert_eq!(
-                trade_link_unit_id(city, target, &single),
-                want,
-                "city {city} -> {target}"
-            );
-        }
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 7, "city {city} has one id per other city");
     }
-    // A city alone in its component is its own partner (no unconnected city is bound); a three-city
-    // component cycles.
-    assert_eq!(trade_partner_index(0, &[0, 1, 2]), 0);
-    assert_eq!(trade_partner_index(1, &[0, 1, 2]), 1);
-    assert_eq!(trade_partner_index(2, &[0, 1, 2]), 2);
-    // Self-partner: no target is the partner. Every other city is isolated, so there is no
-    // fallback target and direct calls return the first fallback id; the facade emits no links for
-    // an isolated city or to an isolated target.
-    assert_eq!(trade_link_unit_id(0, 1, &[0, 1, 2]), 0x4109_A3CE);
-    assert_eq!(trade_link_unit_id(0, 2, &[0, 1, 2]), 0x4109_A3CE);
-    assert_eq!(trade_partner_index(0, &[0, 0, 0]), 1);
-    assert_eq!(trade_partner_index(1, &[0, 0, 0]), 2);
-    assert_eq!(trade_partner_index(2, &[0, 0, 0]), 0);
-    assert_eq!(trade_link_unit_id(0, 2, &[0, 0, 0]), 0x4109_A3CE);
+    // No link family is left for a city itself or for an index XOR of 8 or more.
+    assert_eq!(trade_link_unit_id(3, 3), None);
+    assert_eq!(trade_link_unit_id(0, 8), None);
+    // A city alone in its component is its own partner.
     assert_eq!(trade_partner_index(0, &[0]), 0);
-    // Fixture B2 shape (T1, T2, T3, B1, B2, B3; only T2 detached): T2 binds itself, every connected
-    // city's partner is its cyclic successor inside component {T1, T3, B1, B2, B3}.
+    for city in 0..3 {
+        assert_eq!(trade_partner_index(city, &[0, 1, 2]), city);
+    }
+    // The CD neighbour comes first; without one, the first connected city.
+    let three: Vec<usize> = (0..3).map(|city| trade_partner_index(city, &[0; 3])).collect();
+    assert_eq!(three, vec![1, 0, 0]);
+    // Fixture B2 shape (T1, T2, T3, B1, B2, B3; only T2 detached): T1 falls back to T3.
     let b2 = [0usize, 1, 0, 0, 0, 0];
     let b2_partners: Vec<usize> = (0..6).map(|city| trade_partner_index(city, &b2)).collect();
-    assert_eq!(b2_partners, vec![2, 1, 3, 4, 5, 0]);
+    assert_eq!(b2_partners, vec![2, 1, 3, 2, 5, 4]);
 }
 
 #[test]
@@ -320,7 +312,7 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
     .unwrap();
     assert_eq!(full.units.len(), 29);
     assert_eq!(full.next_uid(), 224);
-    assert_eq!(&unit_ids(&full)[27..], &[0x9822_2E3C, 0x9822_2E3C]);
+    assert_eq!(&unit_ids(&full)[27..], &[0x9822_2E3E, 0x9822_2E3E]);
     let pair_uids: Vec<u32> = full.units[27..].iter().map(|unit| unit.uid).collect();
     assert_eq!(pair_uids, vec![222, 223]);
     let pair_pos = |slot: usize| full.units[slot].position;
@@ -339,8 +331,11 @@ fn region_tiers_cover_plot_anchors_plot_aux_and_great_works() {
         (1100.0 + REGION_UNIT_MAP_HALF) / (2.0 * REGION_UNIT_MAP_HALF)
     );
     assert_eq!(full.units[27].position[2], SCHEMATIC_UNIT_Z);
-    assert_eq!(full.units[1].connections, vec![27, 28, 8, 9, 10, 19, 20]);
-    assert_eq!(full.units[2].connections, vec![28, 27, 8, 9, 10, 21, 22]);
+    // The third row points at the partner: east for c1, west for c2.
+    assert_eq!(full.units[27].rotation[6..], [1.0, 0.0, 0.0]);
+    assert_eq!(full.units[28].rotation[6..], [-1.0, 0.0, 0.0]);
+    assert_eq!(full.units[1].connections, vec![8, 9, 10, 19, 20, 27]);
+    assert_eq!(full.units[2].connections, vec![8, 9, 10, 21, 22, 28]);
     assert_eq!(full.units[27].connections, vec![1, 28]);
     assert_eq!(full.units[28].connections, vec![2, 27]);
     assert_eq!(

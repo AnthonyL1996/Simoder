@@ -353,12 +353,19 @@ pub fn plan_region_with_binding(
                 .map(|map| map.great_works.as_slice())
                 .unwrap_or(&[]);
             let connectivity = region.roads.as_ref().map(|roads| &roads.connectivity);
+            let route_unit_uids = regional_egb
+                .as_ref()
+                .map(|egb| {
+                    super::regional_egb::route_unit_uids_from_unit_table(&egb.region.unit_table)
+                })
+                .unwrap_or_default();
             let table = crate::schema4::build_trade_table(
                 spec,
                 &cities,
                 great_works,
                 &great_work_uids,
                 connectivity,
+                &route_unit_uids,
             )
             .map_err(|error| SynthesisError::TradeRoutes(error.to_string()))?;
             crate::schema4::encode_trade_routes(&table)
@@ -901,8 +908,8 @@ fn regional_egb_for(
         edge_markers,
         connectivity,
         // Emit Vanilla-parity trade links (Tier C2 `0x4109A3C8..CF` + remote boat/air proxies)
-        // and two-city pair markers (Tier R2 `0x98222E3C`) so every road-connected city pair can
-        // trade power/water/services instead of binding only one cyclic partner via `0x4109A3CD`.
+        // and pair markers (Tier R2 `0x98222E38..3F`) so every road-connected city pair can
+        // trade power/water/services instead of binding only the hub partner.
         options: UnitOptions::full(),
         // Default road elevation for paths without `zMeters` and ground units; portal and
         // edge-marker `z` resolve from their attached road paths.

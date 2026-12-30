@@ -119,8 +119,11 @@ impl RowUidAllocator {
 /// validated slots in declaration order; `great_work_uids` are the allocation-owned slot uids in
 /// the same order (`SynthesisBinding::great_work_uids`; default binding:
 /// `great_work_site_uids(first_city_uid, city_count, slot_count)`); `connectivity` is the derived
-/// road connectivity when a road network is authored. Row uids start at the first free uid after
-/// the region's site uids (`max(site uids) + 1`, skipping every site uid).
+/// road connectivity when a road network is authored; `route_unit_uids` supplies real region
+/// `site-0` unit UIDs (`pair_markers`, `route_controllers`, `region_group_aux`) so `AAAA`,
+/// `B1..B8`, and `EEEE` rows reference real region unit UIDs whenever emitted by the unit table
+/// (falling back to sequential row UIDs while skipping every supplied real UID when absent, e.g.
+/// disconnected `pairScope = "all"` pairs or unit tables without `0x7C69400A` controllers).
 ///
 /// Explicit authoring is normalized to the same canonical row order as auto derivation: self and
 /// region-link sites in city order; `B` groups in ascending trade-id order with pairs normalized
@@ -139,6 +142,7 @@ pub fn build_trade_table(
     great_works: &[RegionMapGreatWork],
     great_work_uids: &[u32],
     connectivity: Option<&RegionConnectivity>,
+    route_unit_uids: &RouteUnitUids,
 ) -> Result<TradeTable, TradeRoutesError> {
     if spec.is_empty() {
         return Ok(TradeTable::default());
@@ -152,7 +156,11 @@ pub fn build_trade_table(
             .ok_or_else(|| TradeRoutesError::Invalid("row uid space exhausted".to_string()))?,
         None => REGION_VIEW_BOX_UID_BASE,
     };
-    let mut allocator = RowUidAllocator::new(first_row_uid, site_set);
+    let mut reserved_uids = site_set;
+    reserved_uids.extend(route_unit_uids.pair_markers.values().copied());
+    reserved_uids.extend(route_unit_uids.route_controllers.values().copied());
+    reserved_uids.extend(route_unit_uids.region_group_aux.values().copied());
+    let mut allocator = RowUidAllocator::new(first_row_uid, reserved_uids);
 
     // Resolve the spec into emission lists (auto derived from connectivity, explicit from spec).
     let self_sites: Vec<&str>;
@@ -381,7 +389,10 @@ pub fn build_trade_table(
     for city in &sites.city_order {
         if region_set.contains(city) {
             let uid = sites.city_uid(city)?;
-            let row = allocator.allocate()?;
+            let row = match route_unit_uids.route_controllers.get(&uid).copied() {
+                Some(controller_uid) => controller_uid,
+                None => allocator.allocate()?,
+            };
             region_link_row.insert(city, row);
             first.push([row, row, TRADE_REGION_LINK_ID, uid]);
         }
@@ -392,8 +403,22 @@ pub fn build_trade_table(
         for (first_city, second_city) in pairs {
             let first_uid = sites.city_uid(first_city)?;
             let second_uid = sites.city_uid(second_city)?;
-            let first_row = allocator.allocate()?;
-            let second_row = allocator.allocate()?;
+            let first_row = match route_unit_uids
+                .pair_markers
+                .get(&(first_uid, second_uid))
+                .copied()
+            {
+                Some(uid) => uid,
+                None => allocator.allocate()?,
+            };
+            let second_row = match route_unit_uids
+                .pair_markers
+                .get(&(second_uid, first_uid))
+                .copied()
+            {
+                Some(uid) => uid,
+                None => allocator.allocate()?,
+            };
             first.push([first_row, first_row, *trade_id, first_uid]);
             first.push([second_row, second_row, *trade_id, second_uid]);
             pair_rows
@@ -408,10 +433,18 @@ pub fn build_trade_table(
     }
     // First rows: region groups (group order, city order).
     let mut region_group_rows: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let mut assigned_aux_cities: BTreeSet<u32> = BTreeSet::new();
     for group in &region_groups {
         for city in group {
             let uid = sites.city_uid(city)?;
-            let row = allocator.allocate()?;
+            let row = if assigned_aux_cities.insert(uid) {
+                match route_unit_uids.region_group_aux.get(&uid).copied() {
+                    Some(aux_uid) => aux_uid,
+                    None => allocator.allocate()?,
+                }
+            } else {
+                allocator.allocate()?
+            };
             region_group_rows.entry(city).or_default().push(row);
             first.push([row, row, TRADE_REGION_GROUP_ID, uid]);
         }

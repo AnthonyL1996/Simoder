@@ -52,29 +52,40 @@ pub(crate) fn emit_instance_gate(
 ///
 /// The custom branch runs only when the instance gate passes (custom profile active **and** the
 /// instance's EGB environment matches the profile); it loads `[eco_side, eco_side]` from the
-/// profile scalars and stores it. Otherwise the exact retail `movq xmm0, [eax]` is replayed, so
-/// the region game keeps the vanilla `128×128` `mMapBounds` pair. `EFLAGS` and `EAX` are preserved
-/// on both paths.
+/// profile scalars and stores it. Otherwise the vanilla branch writes the retail `[128, 128]`
+/// `mMapBounds` pair directly into `[esi+44Ch]`/`[esi+450h]` instead of reading `[eax]`, because
+/// `cEcoScripts::Init` (`0x005FAD20`) caches `cEcoScripts+0x14C` process-wide by `(scriptId, addons)`
+/// and a previously loaded custom city can leave `[512, 512]` there — copying it would allocate
+/// `36 × 512×512` maps for retail `128×128` regional `site-0` states and vanilla cities.
+/// `EFLAGS` and `EAX` are preserved on both paths.
 pub fn emit_ecogame_grid_stub(code: &mut Vec<u8>, eco_pair_addr: u32, gate: GateAddresses) {
+    /// Retail `cEcoGame` `mMapBounds` side (`128×128` = `2×2 km`).
+    const RETAIL_ECO_SIDE: u32 = 128;
+
     let mut vanilla_jumps = Vec::new();
     emit_instance_gate(code, gate, &mut vanilla_jumps);
-    // custom: pop eax ; popfd ; movq xmm0, qword ptr [eco_pair_addr] ; jmp common
+    // custom: pop eax ; popfd ; movq xmm0, qword ptr [eco_pair_addr] ;
+    //         movq [esi+44Ch], xmm0 ; jmp done
     code.extend_from_slice(&[0x58, 0x9D]);
     code.extend_from_slice(&[0xF3, 0x0F, 0x7E, 0x05]);
     code.extend_from_slice(&eco_pair_addr.to_le_bytes());
+    code.extend_from_slice(&[0x66, 0x0F, 0xD6, 0x86, 0x4C, 0x04, 0x00, 0x00]);
     let jmp_operand = emit_jmp_rel32(code);
-    // vanilla: pop eax ; popfd ; log the retail replay ; movq xmm0, qword ptr [eax]
+    // vanilla: pop eax ; popfd ; log the retail replay ;
+    //          mov dword ptr [esi+44Ch], 128 ; mov dword ptr [esi+450h], 128
     let vanilla_pos = code.len();
     code.extend_from_slice(&[0x58, 0x9D]);
     emit_gate_reject_log(code, gate.instance_reject_log);
-    code.extend_from_slice(&[0xF3, 0x0F, 0x7E, 0x00]);
-    // common: movq [esi+44Ch], xmm0
-    let common_pos = code.len();
-    code.extend_from_slice(&[0x66, 0x0F, 0xD6, 0x86, 0x4C, 0x04, 0x00, 0x00]);
+    code.extend_from_slice(&[0xC7, 0x86, 0x4C, 0x04, 0x00, 0x00]);
+    code.extend_from_slice(&RETAIL_ECO_SIDE.to_le_bytes());
+    code.extend_from_slice(&[0xC7, 0x86, 0x50, 0x04, 0x00, 0x00]);
+    code.extend_from_slice(&RETAIL_ECO_SIDE.to_le_bytes());
+    // done:
+    let done_pos = code.len();
     for operand in vanilla_jumps {
         patch_rel32(code, operand, vanilla_pos);
     }
-    patch_rel32(code, jmp_operand, common_pos);
+    patch_rel32(code, jmp_operand, done_pos);
 }
 
 /// Emit the `cEcoGame` `PlayArea` stub replacing `fld dword ptr [edi]; fstp dword ptr [esi+434h];`

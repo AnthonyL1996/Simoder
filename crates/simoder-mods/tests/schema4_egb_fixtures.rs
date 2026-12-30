@@ -10,8 +10,8 @@ mod common;
 use common::egb_assert::*;
 use common::egb_fixtures::*;
 use simoder_mods::schema4::{
-    CITY_UNIT_MAP_HALF, IDENTITY_ROTATION, REGION_UNIT_MAP_HALF, ROAD_PORTAL_ID, SCHEMATIC_UNIT_Z,
-    UNIT_FLAG_SCALE, UnitOptions, UnitRecord, UnitTable, build_regional_egb, decode_pathset,
+    CITY_UNIT_MAP_HALF, IDENTITY_ROTATION, JUNCTION_OUTSET_METERS, REGION_UNIT_MAP_HALF,
+    ROAD_PORTAL_ID, SCHEMATIC_UNIT_Z, UNIT_FLAG_SCALE, UnitOptions, UnitRecord, UnitTable, build_regional_egb, decode_pathset,
     sha256_hex,
 };
 
@@ -328,7 +328,12 @@ fn fixture_a_region_units_minimal_and_full() {
         let unit = &table_full.units[24 + pair];
         template_matches(unit, 0x9822_2E3C, 0);
         assert_eq!(unit.position[2], SCHEMATIC_UNIT_Z);
-        assert_eq!(unit.rotation, IDENTITY_ROTATION);
+        // The third row points at the partner: south for the first city, north for the second.
+        let toward = if pair % 2 == 0 { -1.0 } else { 1.0 };
+        assert_eq!(
+            unit.rotation,
+            [-toward, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, toward, 0.0]
+        );
         assert_eq!(unit.site_uid(), None);
         assert_map_xy(unit, REGION_UNIT_MAP_HALF);
         assert_eq!(unit.uid, 0x534D_0018 + pair as u32);
@@ -365,12 +370,12 @@ fn fixture_a_region_units_minimal_and_full() {
     assert_eq!(
         conns_full,
         vec![
-            vec![24, 25, 12, 13],
-            vec![25, 24, 14, 15],
-            vec![26, 27, 6, 7, 8, 16, 17],
-            vec![27, 26, 6, 7, 8, 18, 19],
-            vec![28, 29, 9, 10, 11, 20, 21],
-            vec![29, 28, 9, 10, 11, 22, 23],
+            vec![12, 13, 24],
+            vec![14, 15, 25],
+            vec![6, 7, 8, 16, 17, 26],
+            vec![6, 7, 8, 18, 19, 27],
+            vec![9, 10, 11, 20, 21, 28],
+            vec![9, 10, 11, 22, 23, 29],
             vec![7, 2, 8, 3],
             vec![2, 6],
             vec![3, 6],
@@ -399,17 +404,20 @@ fn fixture_a_region_units_minimal_and_full() {
     );
 }
 
+/// Only A2's road goes on past its city border; the other five end at it.
+const JUNCTION_OUTSET_A: [f32; 6] = [0.0, JUNCTION_OUTSET_METERS, 0.0, 0.0, 0.0, 0.0];
+
 #[test]
 fn fixture_a_city_units_minimal_and_full() {
     let attached_a: [&[usize]; 6] = [&[], &[], &[0], &[0], &[1], &[1]];
     let minimal = build_regional_egb(&fixture_a(UnitOptions::minimal())).unwrap();
     let expected_next_min = [
-        0x534D_0014,
-        0x534D_0014,
         0x534D_0015,
         0x534D_0015,
-        0x534D_0015,
-        0x534D_0015,
+        0x534D_0016,
+        0x534D_0016,
+        0x534D_0016,
+        0x534D_0016,
     ];
     for city_index in 0..6 {
         let table = UnitTable::parse(
@@ -427,21 +435,23 @@ fn fixture_a_city_units_minimal_and_full() {
             attached_a[city_index],
             PORTAL_ROTATION_A[city_index],
             MARKER_LOCAL_A[city_index],
-            PARTNERS_A[city_index],
+            PARTNERS[city_index],
             None,
+            &[0, 0, 1, 1, 2, 2],
+            JUNCTION_OUTSET_A[city_index],
             expected_next_min[city_index],
         );
     }
-    assert_eq!(minimal.cities[0].as_ref().expect("tail").unit_count, 20);
-    assert_eq!(minimal.cities[2].as_ref().expect("tail").unit_count, 21);
+    assert_eq!(minimal.cities[0].as_ref().expect("tail").unit_count, 21);
+    assert_eq!(minimal.cities[2].as_ref().expect("tail").unit_count, 22);
     let full = build_regional_egb(&fixture_a(UnitOptions::full())).unwrap();
     let expected_next_full = [
-        0x534D_0020,
-        0x534D_0020,
         0x534D_0021,
         0x534D_0021,
-        0x534D_0021,
-        0x534D_0021,
+        0x534D_0022,
+        0x534D_0022,
+        0x534D_0022,
+        0x534D_0022,
     ];
     for city_index in 0..6 {
         let table = UnitTable::parse(
@@ -459,11 +469,13 @@ fn fixture_a_city_units_minimal_and_full() {
             attached_a[city_index],
             PORTAL_ROTATION_A[city_index],
             MARKER_LOCAL_A[city_index],
-            PARTNERS_A[city_index],
-            Some(&LINK_IDS_A[city_index]),
+            PARTNERS[city_index],
+            Some(&LINK_IDS[city_index]),
+            &[0, 0, 1, 1, 2, 2],
+            JUNCTION_OUTSET_A[city_index],
             expected_next_full[city_index],
         );
     }
-    assert_eq!(full.cities[0].as_ref().expect("tail").unit_count, 32);
-    assert_eq!(full.cities[2].as_ref().expect("tail").unit_count, 33);
+    assert_eq!(full.cities[0].as_ref().expect("tail").unit_count, 33);
+    assert_eq!(full.cities[2].as_ref().expect("tail").unit_count, 34);
 }

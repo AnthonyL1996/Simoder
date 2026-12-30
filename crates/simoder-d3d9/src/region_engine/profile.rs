@@ -1562,6 +1562,52 @@ impl RegionEnvironmentRegistry {
         SharedAliasSiteLayout::ProvisionedProfile
     }
 
+    /// Look up the custom profile for a background `shared_alias` (`site-0`) `InitGame` while the
+    /// player is live in `CityView`, without mutating any registry or global scalar state.
+    ///
+    /// Returns `Some(profile)` only when `alias_environment` is a shared alias, `source` is
+    /// authoritative (`ActiveRegionState` or `FreshRegionState`), `saved_side` is strictly larger
+    /// than the retail `128`-side site-0 layout, and a custom profile sharing the alias matches
+    /// `saved_side`. Returns `None` for retail `128`-side site-0 states (which keep the vanilla
+    /// `EcoGameGrid` replay), non-authoritative sources, and unmatched sides.
+    pub fn shared_alias_background_profile(
+        &self,
+        alias_environment: u32,
+        saved_side: Option<u32>,
+        source: AliasStateSource,
+    ) -> Option<CityDimensionProfile> {
+        let saved_side = saved_side.filter(|&side| side > RETAIL_CITY_STATE_MAP_SIDE)?;
+        if alias_environment == 0
+            || !matches!(
+                source,
+                AliasStateSource::ActiveRegionState | AliasStateSource::FreshRegionState
+            )
+        {
+            return None;
+        }
+        let alias = u64::from(alias_environment);
+        let state = self.state.lock();
+        let is_shared_alias = !state.profiles.contains_key(&alias)
+            && state
+                .profiles
+                .values()
+                .filter(|entry| entry.region_environment == Some(alias))
+                .count()
+                > 1;
+        if !is_shared_alias {
+            return None;
+        }
+        state
+            .profiles
+            .values()
+            .find(|entry| {
+                entry.region_environment == Some(alias)
+                    && entry.is_custom()
+                    && entry.profile.eco_side() == saved_side
+            })
+            .map(|entry| entry.profile)
+    }
+
     /// Resolve a state-header environment to the profile that uniquely provisioned it.
     ///
     /// Returns `(profile_environment_id, profile)` when `environment` is a registered profile's own

@@ -31,6 +31,7 @@ fn row_validation_and_wire_format_reject_inconsistent_tables() {
         great_works,
         &great_work_uids,
         Some(connectivity),
+        &simoder_mods::schema4::RouteUnitUids::default(),
     )
     .expect("table");
     let city_set: BTreeSet<u32> = uids.values().copied().collect();

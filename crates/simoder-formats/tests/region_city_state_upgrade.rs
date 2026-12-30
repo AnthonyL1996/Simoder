@@ -1,8 +1,9 @@
 //! Integration tests for non-destructive EcoGame state upgrade primitives and migration ledger.
 
 use simoder_formats::region_city_state::{
-    CityStateError, DEPOSIT_MAP_IDS, REGION_UPGRADE_LEDGER_FILE, REGION_UPGRADE_LEDGER_VERSION,
-    RegionCityLedgerEntry, RegionUpgradeLedger, append_unit_records, append_unit_records_with_remap,
+    CityStateError, DEPOSIT_MAP_IDS, MAX_RESIZED_STATE_BYTES, REGION_UPGRADE_LEDGER_FILE,
+    REGION_UPGRADE_LEDGER_VERSION, RegionCityLedgerEntry, RegionUpgradeLedger,
+    append_unit_connections, append_unit_records, append_unit_records_with_remap, connected_slots,
     extract_raw_unit_records, load_region_upgrade_ledger, patch_deposit_maps,
     save_region_upgrade_ledger, state_map_sides, state_next_uid, state_unit_summaries,
 };
@@ -220,4 +221,68 @@ fn append_unit_records_remaps_connections_and_drops_unmapped() {
     assert_eq!(u32::from_be_bytes([b[0], b[1], b[2], b[3]]), 2);
     assert_eq!(u32::from_be_bytes([b[conn_off], b[conn_off + 1], b[conn_off + 2], b[conn_off + 3]]), 1);
     assert_eq!(u32::from_be_bytes([b[conn_off + 4], b[conn_off + 5], b[conn_off + 6], b[conn_off + 7]]), 1);
+}
+
+#[test]
+fn connected_slots_reads_connections_and_rejects_malformed_records() {
+    let rec = encode_unit_with_conns(0, 0x4109_A3CD, 100, &[2, 5, 9]);
+    assert_eq!(connected_slots(&rec).expect("slots"), vec![2, 5, 9]);
+
+    let truncated = &rec[..20];
+    assert!(matches!(
+        connected_slots(truncated),
+        Err(CityStateError::TruncatedState { offset: 0 })
+    ));
+
+    let mut trailing = rec.clone();
+    trailing.extend_from_slice(&0u32.to_be_bytes());
+    assert!(matches!(
+        connected_slots(&trailing),
+        Err(CityStateError::InvalidStateTable { .. })
+    ));
+}
+
+#[test]
+fn append_unit_connections_appends_dedups_and_validates_slots() {
+    use std::collections::BTreeMap;
+
+    let u0 = encode_unit_with_conns(0, 0x4109_A3CD, 100, &[1]);
+    let u1 = encode_unit_with_conns(1, 0x4109_A3CE, 101, &[]);
+    let u2 = encode_unit_with_conns(2, 0x4109_A3CF, 102, &[0]);
+    let state = build_synthetic_state(64, 3, 105, &[u0, u1, u2]);
+
+    // Empty additions returns the input unchanged without failing.
+    assert_eq!(
+        append_unit_connections(&state, &BTreeMap::new()).expect("noop"),
+        state
+    );
+
+    // Appends new slots and skips duplicates already present.
+    let additions = BTreeMap::from([(0, vec![1, 2, 2]), (1, vec![0, 2])]);
+    let updated = append_unit_connections(&state, &additions).expect("append connections");
+    let raw = extract_raw_unit_records(&updated).expect("extract");
+    assert_eq!(connected_slots(&raw[0].raw).expect("u0"), vec![1, 2]);
+    assert_eq!(connected_slots(&raw[1].raw).expect("u1"), vec![0, 2]);
+    assert_eq!(connected_slots(&raw[2].raw).expect("u2"), vec![0]);
+
+    // Rejects unknown owner slot.
+    let bad_owner = BTreeMap::from([(99, vec![0])]);
+    assert!(matches!(
+        append_unit_connections(&state, &bad_owner),
+        Err(CityStateError::InvalidStateTable { .. })
+    ));
+
+    // Rejects unknown target slot.
+    let bad_target = BTreeMap::from([(0, vec![99])]);
+    assert!(matches!(
+        append_unit_connections(&state, &bad_target),
+        Err(CityStateError::InvalidStateTable { .. })
+    ));
+
+    // Rejects oversized state buffer upfront.
+    let oversized = vec![0u8; MAX_RESIZED_STATE_BYTES + 1];
+    assert!(matches!(
+        append_unit_connections(&oversized, &BTreeMap::new()),
+        Err(CityStateError::StateTooLarge { .. })
+    ));
 }

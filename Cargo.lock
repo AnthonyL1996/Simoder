@@ -3538,6 +3538,7 @@ dependencies = [
  "serde_with",
  "simoder-core",
  "simoder-formats",
+ "smallvec",
  "strum",
  "tempfile",
  "thiserror 2.0.21",

@@ -68,7 +68,7 @@ pub fn record_mounted_baseline(mounted: &MountedRegion) {
             city_states.insert(city.city_uid, (city.city.clone(), decompressed));
         }
     }
-    // Also record the regional site-0 state (`city: None`) so Tier R2 `0x98222E3C` pair markers
+    // Also record the regional site-0 state (`city: None`) so Tier R2 `0x98222E38..3F` pair markers
     // are upgraded alongside city states.
     if let Some(site0) = mounted.states.iter().find(|s| s.city.is_none())
         && let Ok(decompressed) = decompress_bounded(&site0.packed)

@@ -572,6 +572,25 @@ unsafe extern "thiscall" fn observe_graphics_game_draw_layer(
 /// `EFLAGS` are saved around the call, the function reads only Simoder's atomics and registry, and
 /// it never calls back into retail game code.
 // SAFETY: Emitted `cdecl` detour target with no arguments; reached only through the verified `E9` detour and touches only Simoder atomics and registry.
+/// Resolve the active region id and shared-alias state layout for a `site-0` (`shared_alias`)
+/// `cEcoGame::InitGame` transition.
+fn resolve_shared_alias_layout(environment: u32) -> crate::save_environments::AliasStateDecision {
+    let runtime = crate::proxy_ffi::global_simoder_runtime();
+    let active_region = crate::win32_ui_sync::last_load_dispatch_region().or_else(|| {
+        runtime
+            .active_region()
+            .and_then(|id| id.trim().parse::<u32>().ok())
+            .filter(|id| *id != 0)
+    });
+    alias_state_layout_for_alias_sharing(
+        simcity_save_root(),
+        environment,
+        active_region,
+        true,
+        std::time::SystemTime::now(),
+    )
+}
+
 unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
     let registry = global_region_registry();
     let scalars = registry.active_scalars();
@@ -590,12 +609,18 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
     // authored state is not read under the retail replay path. A plain registered vanilla profile
     // stays non-custom (`state_environment_is_custom` is false).
     let owner_is_custom = registry.state_environment_is_custom(environment);
+    let live_city_terrain = super::height_probe::live_city_terrain_active();
+    if live_city_terrain == Some(false) && registry.is_city_view_active() {
+        registry.set_city_view_active(false);
+    }
+    let live_city_view = registry.is_city_view_active() && live_city_terrain.unwrap_or(true);
     // Background neighbor isolation: in mixed-size multi-city regions, SimCity initializes
     // neighbor `cEcoGame` instances after the player has already entered `CityView`. Keep the live
     // city's global `ActiveRegionScalars`, `city_environment`, `city_scope`, `REGION_UV`, and
     // `CHUNK_SPACE` untouched while still populating the neighbor's per-instance
     // `EcoGameGrid`/`EcoGameBounds` scalars so its state read succeeds.
     if !shared_alias
+        && live_city_view
         && let Some((kept_env, kept_profile)) = registry.is_background_neighbor_init(environment)
     {
         let neighbor_side = if owner_is_custom
@@ -638,6 +663,43 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
                 "city-scope neighbor-init-isolated env=0x{environment:08X} \
                  neighbor_side={neighbor_side} kept_env=0x{kept_env:08X} kept_side={}",
                 kept_profile.side_meters(),
+            ),
+        );
+        return;
+    }
+    // Background shared-alias (`site-0`) isolation while live in `CityView`: keep the active
+    // city's global `ActiveRegionScalars`, `city_environment`, `city_scope`, `REGION_UV`, and
+    // `CHUNK_SPACE` untouched and avoid forcing an unnecessary forest rebake. Only populate
+    // per-instance `EcoGameGrid`/`EcoGameBounds` scalars for the initializing `site-0`.
+    if shared_alias && live_city_view {
+        let decision = resolve_shared_alias_layout(environment);
+        let expected_side = if let Some(profile) = registry.shared_alias_background_profile(
+            environment,
+            decision.observed_side,
+            decision.source,
+        ) {
+            instance_scalars.apply_profile(&profile);
+            profile.eco_side().to_string()
+        } else {
+            instance_scalars.set_retail();
+            "retail".to_string()
+        };
+        let side_text = decision
+            .observed_side
+            .map_or_else(|| "unknown".to_string(), |side| side.to_string());
+        let active_text = decision
+            .active_region
+            .map_or_else(|| "none".to_string(), |region| region.to_string());
+        crate::win32_loader::emit_log(
+            simoder_core::LogLevel::Info,
+            simoder_core::LogSourceType::Loader,
+            "simoder.region",
+            &format!(
+                "region-alias layout={} background=true state_side={side_text} \
+                 expected_side={expected_side} source={} env=0x{environment:08X} \
+                 profile=shared alias=0x{environment:08X} active_region={active_text}",
+                decision.layout.as_str(),
+                decision.source.as_str(),
             ),
         );
         return;
@@ -701,20 +763,7 @@ unsafe extern "cdecl" fn adopt_state_environment_from_state_header() {
         None
     };
     if shared_alias {
-        let runtime = crate::proxy_ffi::global_simoder_runtime();
-        let active_region = crate::win32_ui_sync::last_load_dispatch_region().or_else(|| {
-            runtime
-                .active_region()
-                .and_then(|id| id.trim().parse::<u32>().ok())
-                .filter(|id| *id != 0)
-        });
-        let decision = alias_state_layout_for_alias_sharing(
-            simcity_save_root(),
-            environment,
-            active_region,
-            true,
-            std::time::SystemTime::now(),
-        );
+        let decision = resolve_shared_alias_layout(environment);
         // An existing saved profile-side site-0 state (for example the 8 km SuperFlat region 67
         // whose site-0 state carries 512-side maps) must still be read at its serialized side. A
         // fresh/short state stays on the retail layout; a non-authoritative
