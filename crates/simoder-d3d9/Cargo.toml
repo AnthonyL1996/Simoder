@@ -42,6 +42,7 @@ tempfile.workspace = true
 
 [build-dependencies]
 cc = "1.12"
+winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(all(target_arch = "x86", target_os = "windows"))'.dependencies]
 rquickjs = { workspace = true, features = ["bindgen"] }

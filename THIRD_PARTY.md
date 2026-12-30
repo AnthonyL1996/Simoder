@@ -13,8 +13,8 @@ provenance, dependency scope and regeneration.
 - **Source of truth:** `Cargo.lock` pins the exact versions. License expressions, source
   links and crate identity are taken from Cargo metadata; the production graph is
   `cargo tree -p simoder-d3d9 --target i686-pc-windows-msvc --offline -e normal,build`.
-- **Scope at Alpha 0.4:** the production graph contains 268 third-party crates — 244 linked
-  runtime crates and 24 build-graph crates — plus the seven workspace crates (`simoder-core`,
+- **Scope at Alpha 0.4:** the production graph contains 269 third-party crates — 244 linked
+  runtime crates and 25 build-graph crates — plus the seven workspace crates (`simoder-core`,
   `simoder-formats`, `simoder-mods`, `simoder-scripting`, `simoder-typescript`, `simoder-crash`,
   `simoder-d3d9`), all MIT. The full inventory is below and is mirrored in the shipped notice.
 - **License election:** where a crate offers a choice (`MIT OR Apache-2.0`, `Unlicense OR MIT`,
@@ -341,6 +341,7 @@ supply vendored C sources.
 | windows-threading | 0.2.1 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/windows-threading/0.2.1 |
 | windows-version | 0.1.7 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/windows-version/0.1.7 |
 | winnow | 0.5.40 | MIT | MIT | runtime | https://crates.io/crates/winnow/0.5.40 |
+| winresource | 0.1.34 | MIT | MIT | build | https://crates.io/crates/winresource/0.1.34 |
 | writeable | 0.6.4 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/writeable/0.6.4 |
 | wry | 0.57.4 | Apache-2.0 OR MIT | MIT | runtime | https://crates.io/crates/wry/0.57.4 |
 | yoke | 0.8.4 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/yoke/0.8.4 |
