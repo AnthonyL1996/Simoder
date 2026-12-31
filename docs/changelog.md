@@ -42,6 +42,15 @@ may have to be refreshed there.
 **Cache.** `SYNTHESIZER_REVISION` bumps `schema4-synthesis-v18` → `v19`, and
 `REGION_UPGRADE_SYNTHESIS_VERSION` 4 → 5.
 
+### Security and dependency maintenance
+
+`tao` 0.38.1 moves the windowing stack's GTK dependencies to `gtk` 0.19 and `glib` 0.22.11,
+clearing GHSA-wrw7-89jp-8q8g. `lru` resolves to 0.16.4, clearing GHSA-rhfx-m35p-ff5j.
+EAWebKit view selection now stores the chosen context in `Option` instead of a nullable
+raw-pointer sentinel, and the CodeQL-flagged test failure messages no longer echo unit or
+city UID values, clearing those `rust/access-invalid-pointer` and
+`rust/cleartext-logging` findings.
+
 ### Version in the DLL, the crash report and the log
 
 `d3d9.dll` has name, version, description and licence under Properties > Details. The crash report

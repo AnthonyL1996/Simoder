@@ -13,7 +13,7 @@ provenance, dependency scope and regeneration.
 - **Source of truth:** `Cargo.lock` pins the exact versions. License expressions, source
   links and crate identity are taken from Cargo metadata; the production graph is
   `cargo tree -p simoder-d3d9 --target i686-pc-windows-msvc --offline -e normal,build`.
-- **Scope at Alpha 0.4:** the production graph contains 269 third-party crates — 244 linked
+- **Scope at Alpha 0.4.1:** the production graph contains 272 third-party crates — 247 linked
   runtime crates and 25 build-graph crates — plus the seven workspace crates (`simoder-core`,
   `simoder-formats`, `simoder-mods`, `simoder-scripting`, `simoder-typescript`, `simoder-crash`,
   `simoder-d3d9`), all MIT. The full inventory is below and is mirrored in the shipped notice.
@@ -27,12 +27,12 @@ provenance, dependency scope and regeneration.
 
 | Component | Version(s) | Use | License | Source |
 | --- | --- | --- | --- | --- |
-| Simoder-OpenSCP (`dbpf`, `sc-properties`, `rw4`, `sc-map`, `sc-format`) | 0.12.0 (git pin `0a5b3f8a31ec`) | DBPF, PROP, RW4 and map codecs | MIT | https://github.com/Fluffy-SC2013/fluffy-open-scp |
+| Simoder-OpenSCP (`dbpf`, `sc-properties`, `rw4`, `sc-map`, `sc-format`) | 0.12.0 (fork pin `057b34bfbb28`) | DBPF, PROP, RW4 and map codecs | MIT | https://github.com/MiamiCenterPL/fluffy-open-scp (upstream fix pending) |
 | Luau via `mlua` / `mlua-sys` / `luau0-src` | vm + 0.748 | Embedded Luau VM and compiler | MIT | https://github.com/luau-lang/luau |
 | QuickJS-NG via `rquickjs` / `rquickjs-core` / `rquickjs-sys` | 0.14.0 | Embedded ECMAScript engine | MIT | https://github.com/DelSkayn/rquickjs |
 | Oxc / `oxc_sourcemap` | 0.158.0 / 9.0.0 | TypeScript/JavaScript parsing, transformation and codegen | MIT / BSD-3-Clause | https://github.com/oxc-project/oxc |
 | `windows-sys`, `windows` and `windows-*` | 0.61.2 / 0.62.2 | Win32 and COM bindings | MIT OR Apache-2.0 (MIT elected) | https://github.com/microsoft/windows-rs |
-| `tao`, `wry`, `webview2-com` | 0.37.3 / 0.57.4 / 0.39.1 | App-window host and WebView2 integration | Apache-2.0 / Apache-2.0 OR MIT / MIT | https://github.com/tauri-apps/tao, https://github.com/tauri-apps/wry, https://github.com/wravery/webview2-rs |
+| `tao`, `wry`, `webview2-com` | 0.38.1 / 0.57.4 / 0.39.1 | App-window host and WebView2 integration | Apache-2.0 / Apache-2.0 OR MIT / MIT | https://github.com/tauri-apps/tao, https://github.com/tauri-apps/wry, https://github.com/wravery/webview2-rs |
 | `iced-x86`, `goblin` | 1.22.0 / 0.9.3 | x86 decoding and PE parsing | MIT | https://github.com/icedland/iced, https://github.com/m4b/goblin |
 | `png`, `image`, `gltf`, `flate2`, `zlib-rs` | current Cargo.lock | Image/GLTF codecs and compression | MIT/Apache-2.0 or Zlib | crates.io (see inventory) |
 | `serde`, `serde_json`, `serde_toon`, `serde_with`, `toml`, `toml_edit` | current Cargo.lock | Serialization and strict persisted-document parsing | MIT OR Apache-2.0 | crates.io (see inventory) |
@@ -66,10 +66,12 @@ host for MCP game-frame capture and mod-raster handling and is covered above.
   Simoder independently validates structures against local game files; it does not adopt
   OpenSC5 source or its unchecked decompressor/lossy parsed-value model.
 - **OpenSCP:** `sc-format` 0.12.0 comes from crates.io and the `dbpf`/`sc-properties`/`rw4`/`sc-map`
-  crates are consumed as one pinned Cargo git dependency at commit
-  `0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02` (MIT, Copyright (c) 2026 Fluffy_CX).
-  The pin is temporary until OpenSCP publishes the map/transport crate on crates.io. No
-  OpenSCP engine sources are copied into this repository.
+  crates are consumed as one pinned Cargo git dependency at fork commit
+  `057b34bfbb28baa864263f815045146c5feb3544` of `MiamiCenterPL/fluffy-open-scp`
+  (MIT, Copyright (c) 2026 Fluffy_CX). That pin carries the lru 0.16.3 fix for
+  GHSA-rhfx-m35p-ff5j until the upstream fix merges; the upstream pin is temporary until
+  OpenSCP publishes the map/transport crates on crates.io. No OpenSCP engine sources are
+  copied into this repository.
 - **SimCityPak:** the [SimCityPak discussion](https://community.simtropolis.com/forums/topic/53278-simcitypak-modding-tool/)
   is historical context only; claims from old SimCityPak implementations are not accepted
   without validation against the current executable and resources.
@@ -126,7 +128,7 @@ supply vendored C sources.
 | darling | 0.24.1 | MIT | MIT | runtime | https://crates.io/crates/darling/0.24.1 |
 | darling_core | 0.24.1 | MIT | MIT | runtime | https://crates.io/crates/darling_core/0.24.1 |
 | darling_macro | 0.24.1 | MIT | MIT | runtime | https://crates.io/crates/darling_macro/0.24.1 |
-| dbpf | 0.12.0 | MIT | MIT | runtime | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
+| dbpf | 0.12.0 | MIT | MIT | runtime | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/deranged/0.5.9 |
 | digest | 0.10.7 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/digest/0.10.7 |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/displaydoc/0.2.7 |
@@ -140,7 +142,6 @@ supply vendored C sources.
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/fdeflate/0.3.7 |
 | find-msvc-tools | 0.1.16 | MIT OR Apache-2.0 | MIT | build | https://crates.io/crates/find-msvc-tools/0.1.16 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/flate2/1.1.11 |
-| foldhash | 0.1.5 | Zlib | Zlib | runtime | https://crates.io/crates/foldhash/0.1.5 |
 | foldhash | 0.2.0 | Zlib | Zlib | runtime | https://crates.io/crates/foldhash/0.2.0 |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/form_urlencoded/1.2.3 |
 | generic-array | 0.14.7 | MIT | MIT | runtime | https://crates.io/crates/generic-array/0.14.7 |
@@ -150,7 +151,7 @@ supply vendored C sources.
 | gltf-derive | 1.4.1 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/gltf-derive/1.4.1 |
 | gltf-json | 1.4.1 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/gltf-json/1.4.1 |
 | goblin | 0.9.3 | MIT | MIT | runtime | https://crates.io/crates/goblin/0.9.3 |
-| hashbrown | 0.15.5 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/hashbrown/0.15.5 |
+| hashbrown | 0.16.1 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/hashbrown/0.16.1 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/hashbrown/0.17.2 |
 | heck | 0.5.0 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/heck/0.5.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/hex/0.4.3 |
@@ -185,7 +186,7 @@ supply vendored C sources.
 | litemap | 0.8.3 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/litemap/0.8.3 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/lock_api/0.4.14 |
 | log | 0.4.35 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/log/0.4.35 |
-| lru | 0.12.5 | MIT | MIT | runtime | https://crates.io/crates/lru/0.12.5 |
+| lru | 0.16.4 | MIT | MIT | runtime | https://crates.io/crates/lru/0.16.4 |
 | lua-src | 551.1.1 | MIT | MIT | build | https://crates.io/crates/lua-src/551.1.1 |
 | luajit-src | 210.7.5+63c8f1a | MIT | MIT | build | https://crates.io/crates/luajit-src/210.7.5+63c8f1a |
 | luau0-src | 0.24.1+luau748 | MIT | MIT | build | https://crates.io/crates/luau0-src/0.24.1+luau748 |
@@ -260,11 +261,11 @@ supply vendored C sources.
 | rquickjs-sys | 0.14.0 | MIT | MIT | runtime | https://crates.io/crates/rquickjs-sys/0.14.0 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | MIT | runtime | https://crates.io/crates/rustc-hash/2.1.3 |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/rustversion/1.0.23 |
-| rw4 | 0.12.0 | MIT | MIT | runtime | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
+| rw4 | 0.12.0 | MIT | MIT | runtime | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
 | same-file | 1.0.6 | Unlicense/MIT | MIT | runtime | https://crates.io/crates/same-file/1.0.6 |
 | sc-format | 0.12.0 | MIT | MIT | runtime | https://crates.io/crates/sc-format/0.12.0 |
-| sc-map | 0.12.0 | MIT | MIT | runtime | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
-| sc-properties | 0.12.0 | MIT | MIT | runtime | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
+| sc-map | 0.12.0 | MIT | MIT | runtime | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
+| sc-properties | 0.12.0 | MIT | MIT | runtime | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/scopeguard/1.2.0 |
 | scroll | 0.12.0 | MIT | MIT | runtime | https://crates.io/crates/scroll/0.12.0 |
 | scroll_derive | 0.12.1 | MIT | MIT | runtime | https://crates.io/crates/scroll_derive/0.12.1 |
@@ -296,7 +297,7 @@ supply vendored C sources.
 | syn | 2.0.119 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/syn/2.0.119 |
 | syn | 3.0.10 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/syn/3.0.10 |
 | synstructure | 0.14.0 | MIT | MIT | runtime | https://crates.io/crates/synstructure/0.14.0 |
-| tao | 0.37.3 | Apache-2.0 | Apache-2.0 | runtime | https://crates.io/crates/tao/0.37.3 |
+| tao | 0.38.1 | Apache-2.0 | Apache-2.0 | runtime | https://crates.io/crates/tao/0.38.1 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/tempfile/3.27.0 |
 | textwrap | 0.16.4 | MIT | MIT | runtime | https://crates.io/crates/textwrap/0.16.4 |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/thiserror/1.0.69 |
@@ -310,6 +311,7 @@ supply vendored C sources.
 | toml | 0.8.2 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/toml/0.8.2 |
 | toml_datetime | 0.6.3 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/toml_datetime/0.6.3 |
 | toml_edit | 0.20.2 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/toml_edit/0.20.2 |
+| typed-path | 0.13.0 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/typed-path/0.13.0 |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/typeid/1.0.3 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | MIT | runtime | https://crates.io/crates/typenum/1.20.1 |
 | unicode-id-start | 1.5.0 | (MIT OR Apache-2.0) AND Unicode-3.0 | MIT, Unicode-3.0 | runtime | https://crates.io/crates/unicode-id-start/1.5.0 |
@@ -348,9 +350,12 @@ supply vendored C sources.
 | yoke-derive | 0.8.4 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/yoke-derive/0.8.4 |
 | zerofrom | 0.1.8 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/zerofrom/0.1.8 |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/zerofrom-derive/0.1.8 |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT | MIT | runtime | https://crates.io/crates/zeroize/1.9.2 |
+| zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | MIT | runtime | https://crates.io/crates/zeroize_derive/1.5.0 |
 | zerotrie | 0.2.5 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/zerotrie/0.2.5 |
 | zerovec | 0.11.9 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/zerovec/0.11.9 |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | Unicode-3.0 | runtime | https://crates.io/crates/zerovec-derive/0.11.7 |
+| zip | 9.9.0 | MIT | MIT | runtime | https://crates.io/crates/zip/9.9.0 |
 | zlib-rs | 0.6.9 | Zlib | Zlib | runtime | https://crates.io/crates/zlib-rs/0.6.9 |
 | zmij | 1.0.23 | MIT | MIT | runtime | https://crates.io/crates/zmij/1.0.23 |
 | zmij_ecma | 1.0.23 | MIT | MIT | runtime | https://crates.io/crates/zmij_ecma/1.0.23 |
