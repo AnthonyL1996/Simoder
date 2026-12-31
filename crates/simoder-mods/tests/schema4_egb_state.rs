@@ -690,10 +690,7 @@ fn four_km_city_with_road_to_its_own_border_builds_egb() {
     entry.roads = vec![
         road(RoadClass::CitySpur, &[[0.0, 0.0], [0.0, -2400.0]]),
         road(RoadClass::Stub, &[[0.0, -2400.0], [0.0, -2528.0]]),
-        road(
-            RoadClass::Highway,
-            &[[-9000.0, -2528.0], [0.0, -2528.0]],
-        ),
+        road(RoadClass::Highway, &[[-9000.0, -2528.0], [0.0, -2528.0]]),
     ];
     entry.portals[0].y_meters = -2400.0;
     let output = build_regional_egb(&entry).expect("city behind an entry node builds EGB");
