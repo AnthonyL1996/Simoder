@@ -5,8 +5,8 @@
 //! [`encode_pathset`] validates and welds authored road polylines, splits them into
 //! junction-delimited paths, and delegates the v6 wire encoding to the upstream `sc-map` crate
 //! (`sc_map::transport::encode_paths_smooth` for [`PathSetTangentMode::Smooth`], `encode_paths`
-//! for [`PathSetTangentMode::Chord`]), pinned to public `fluffy-open-scp` rev
-//! `0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02`. The shipped 8 km states use one
+//! for [`PathSetTangentMode::Chord`]), pinned to the workspace's public `fluffy-open-scp`
+//! revision. The shipped 8 km states use one
 //! straight highway corridor: [`super::state_tail::encode_highway_path_set`] derives that corridor
 //! route from OpenSCP `bootstrap.rs:58-115` and delegates to [`encode_pathset`].
 //!

@@ -304,7 +304,7 @@ fn fixture_a1_all_pairs_routes_match_caspiar_shape_and_decode_from_package() {
             .second
             .iter()
             .find(|row| row[0] == source && row[1] == in_trade)
-            .unwrap_or_else(|| panic!("second row for {source}/0x{in_trade:08X}"))
+            .unwrap_or_else(|| panic!("second row missing for trade 0x{in_trade:08X}"))
     };
     // a1 self-special resolves to the CCCC self row.
     assert_eq!(
@@ -642,7 +642,7 @@ fn pair_routes_bind_real_region_pair_marker_uids_including_shuffled_rebased_8_ci
         assert_eq!(lookup, out_uid);
         let (marker_target, marker_partner) = *endpoints
             .get(out_uid)
-            .unwrap_or_else(|| panic!("B first row 0x{out_uid:08X} missing pair marker"));
+            .unwrap_or_else(|| panic!("B first row is missing its pair marker"));
         assert_eq!(marker_target, *target_site, "trade 0x{trade_id:08X}");
         assert_ne!(marker_partner, *target_site);
     }
@@ -659,10 +659,10 @@ fn pair_routes_bind_real_region_pair_marker_uids_including_shuffled_rebased_8_ci
         assert_eq!(in_trade, out_trade);
         let (marker_target, marker_partner) = *endpoints
             .get(out_uid)
-            .unwrap_or_else(|| panic!("B second row 0x{out_uid:08X} missing pair marker"));
+            .unwrap_or_else(|| panic!("B second row is missing its pair marker"));
         assert_eq!(
             marker_partner, *source,
-            "second row from {source} must point at partner's marker"
+            "second row must point at its partner's marker"
         );
         assert_ne!(marker_target, *source);
     }
@@ -746,13 +746,13 @@ fn pair_routes_bind_real_region_pair_marker_uids_including_shuffled_rebased_8_ci
     assert_eq!(b_second8.len(), 56);
     for [lookup, out_uid, _, target_site] in &b_first8 {
         assert_eq!(lookup, out_uid);
-        assert!(*out_uid >= 0x6000_2600, "rebased marker UID 0x{out_uid:08X}");
+        assert!(*out_uid >= 0x6000_2600, "rebased marker must remain a high UID");
         assert_eq!(endpoints8[out_uid].0, *target_site);
     }
     for [source, in_trade, out_uid, out_trade, source_again] in &b_second8 {
         assert_eq!(source, source_again);
         assert_eq!(in_trade, out_trade);
-        assert!(*out_uid >= 0x6000_2600, "rebased marker UID 0x{out_uid:08X}");
+        assert!(*out_uid >= 0x6000_2600, "rebased marker must remain a high UID");
         assert_eq!(endpoints8[out_uid].1, *source);
     }
     // Specifically check Poznań (slot 4, uid 16386) <-> Swarzędz (slot 6, uid 16388) => B2.

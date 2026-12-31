@@ -327,7 +327,7 @@ fn confluence_bootstrap_matches_layout_and_rewrites_identity() {
             if let Some(site) = unit.site_uid() {
                 assert!(
                     site == 0 || site_uids.contains(&site),
-                    "site bin 0x{site:08X} is allocated or the unused zero sentinel"
+                    "site bin must be allocated or the unused zero sentinel"
                 );
             }
             if unit.id == 0x3232_4E80 || unit.id == 0x8C21_4A11 {
@@ -600,7 +600,7 @@ fn reordered_declared_cities_map_by_geometry_and_anchor_uid() {
         assert_eq!(
             bootstrap.uid_map.get(&retail_uid),
             Some(&(SIMODER_CITY_UID_BASE + declared as u32)),
-            "retail uid {retail_uid} maps to the declared allocation"
+            "retail city must map to the declared allocation"
         );
         let (coal, ore, oil, water) = SYNTHETIC_CONFLUENCE_CITY_TIERS[retail_index];
         let ratings = bootstrap.cities[declared].deposit_ratings;

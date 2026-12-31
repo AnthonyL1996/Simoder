@@ -16,11 +16,14 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-dbpf = { git = "https://github.com/Fluffy-SC2013/fluffy-open-scp", rev = "0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02" }
-sc-properties = { git = "https://github.com/Fluffy-SC2013/fluffy-open-scp", rev = "0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02" }
+# Temporary: this OpenSCP fork carries the lru 0.16.3 fix for GHSA-rhfx-m35p-ff5j.
+# After https://github.com/Fluffy-SC2013/fluffy-open-scp/pull/51 merges, switch back to
+# the upstream pin and audit the 0a5b3f8a..upstream delta (the PR is based on e3013ab8).
+dbpf = { git = "https://github.com/MiamiCenterPL/fluffy-open-scp", rev = "057b34bfbb28baa864263f815045146c5feb3544" }
+sc-properties = { git = "https://github.com/MiamiCenterPL/fluffy-open-scp", rev = "057b34bfbb28baa864263f815045146c5feb3544" }
 sc-format = "0.12"
-rw4 = { git = "https://github.com/Fluffy-SC2013/fluffy-open-scp", rev = "0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02" }
-sc-map = { git = "https://github.com/Fluffy-SC2013/fluffy-open-scp", rev = "0a5b3f8a31ec41c0fe7c1cb16f140da6d348af02" }
+rw4 = { git = "https://github.com/MiamiCenterPL/fluffy-open-scp", rev = "057b34bfbb28baa864263f815045146c5feb3544" }
+sc-map = { git = "https://github.com/MiamiCenterPL/fluffy-open-scp", rev = "057b34bfbb28baa864263f815045146c5feb3544" }
 goblin = { version = "0.9", default-features = false, features = ["pe32", "std", "alloc"] }
 anstyle = "1.0"
 base64 = "0.22"
@@ -42,7 +45,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_toon = "0.3"
 sha2 = "0.10"
-tao = "0.37"
+tao = "0.38"
 hex = "0.4"
 iced-x86 = "1"
 toml = "0.8"

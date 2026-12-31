@@ -175,10 +175,14 @@ fn low_pinned_shared_plot_refuses_an_anchor_outside_the_retail_anchor_range() {
         let confluence = by_claim(&report, "mod.pack", "confluence");
         assert!(
             !confluence.active,
-            "anchor {anchor_uid} ({note}) must be refused"
+            "anchor ({note}) must be refused"
         );
         let conflict = failure(&report, confluence);
-        assert_eq!(conflict.id(), "shared-plot-uid", "anchor {anchor_uid}");
+        assert_eq!(
+            conflict.id(),
+            "shared-plot-uid",
+            "anchor must be refused as a shared-plot uid conflict"
+        );
         assert!(matches!(
             conflict.kind,
             ConflictKind::SharedPlotUid { uid, .. } if uid == anchor_uid
@@ -187,7 +191,10 @@ fn low_pinned_shared_plot_refuses_an_anchor_outside_the_retail_anchor_range() {
     }
     // The boundary values remain valid: anchors 1026..=1031 are the retail anchor/tail low slots.
     for uid in 1026..=1031 {
-        assert!(is_shared_plot_anchor_low_uid(5, uid), "anchor uid {uid}");
+        assert!(
+            is_shared_plot_anchor_low_uid(5, uid),
+            "shared-plot low anchor must be accepted"
+        );
     }
     for uid in [
         0,
@@ -199,7 +206,10 @@ fn low_pinned_shared_plot_refuses_an_anchor_outside_the_retail_anchor_range() {
         1_000_000,
         SIMODER_CITY_UID_BASE,
     ] {
-        assert!(!is_shared_plot_anchor_low_uid(5, uid), "anchor uid {uid}");
+        assert!(
+            !is_shared_plot_anchor_low_uid(5, uid),
+            "shared-plot low anchor must be rejected"
+        );
     }
     assert!(is_shared_plot_anchor_low_uid(6, 1032));
     assert!(!is_shared_plot_anchor_low_uid(6, 1033));

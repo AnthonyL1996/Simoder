@@ -678,7 +678,7 @@ fn select_game_context(
     // SAFETY: `vtable_method(root, 0x4C, ...)` returned the verified `context_at` function address from the resolved EAWebKit vtable, and the `thiscall` signature matches `FnContext`.
     let ctx_fn: FnContext = unsafe { transmute(vtable_method(root, 0x4C, bridge.context_at)?) };
 
-    let mut selected_ctx: *mut c_void = null_mut();
+    let mut selected_ctx: Option<*mut c_void> = None;
     let mut selected_rank: i32 = -1;
 
     for idx in 0..count {
@@ -714,13 +714,9 @@ fn select_game_context(
         };
         if rank > selected_rank {
             selected_rank = rank;
-            selected_ctx = ctx;
+            selected_ctx = Some(ctx);
         }
     }
 
-    if selected_ctx.is_null() {
-        return Err("No active EAWebKit view accepted UI patch script".into());
-    }
-
-    Ok(selected_ctx)
+    selected_ctx.ok_or_else(|| "No active EAWebKit view accepted UI patch script".into())
 }

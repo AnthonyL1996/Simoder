@@ -677,8 +677,7 @@ fn assert_disjoint_internal_unit_uids(state: &AllocationState) -> Schema4MountPl
             internal
                 .iter()
                 .all(|uid| *uid >= city_base && *uid < city_base + 256),
-            "city internal uids {internal:08X?} must lie in [{city_base:08X}, {:08X})",
-            city_base + 256
+            "city internal uids must lie in the city internal sub-block"
         );
         let all: std::collections::BTreeSet<u32> =
             region_uids.into_iter().chain(city_uids).collect();

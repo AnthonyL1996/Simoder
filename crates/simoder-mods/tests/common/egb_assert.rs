@@ -30,8 +30,7 @@ pub fn template_fields_match(unit: &UnitRecord, family: u32, variant: u32) {
     assert_eq!(
         non_site(&unit.bins),
         non_site(&template.bins),
-        "non-site bins for 0x{family:08X}/{variant} uid 0x{:08X}",
-        unit.uid
+        "non-site bins for 0x{family:08X}/{variant} differ from the template"
     );
 }
 
@@ -45,14 +44,12 @@ pub fn assert_map_xy(unit: &UnitRecord, map_half: f32) {
     assert_eq!(
         unit.map_x,
         (unit.position[0] + map_half) / (2.0 * map_half),
-        "map_x uid 0x{:08X}",
-        unit.uid
+        "map_x must be derived from the unit position"
     );
     assert_eq!(
         unit.map_y,
         (unit.position[1] + map_half) / (2.0 * map_half),
-        "map_y uid 0x{:08X}",
-        unit.uid
+        "map_y must be derived from the unit position"
     );
 }
 

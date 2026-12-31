@@ -22,7 +22,7 @@ and non-crate references are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Bundled runtime crates
 
-The production build links 244 third-party crates from crates.io and the pinned
+The production build links 247 third-party crates from crates.io and the pinned
 OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 
 | Crate | Version | License (Cargo expression) | Elected | Source |
@@ -61,7 +61,7 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | darling | 0.24.1 | MIT | MIT | https://crates.io/crates/darling/0.24.1 |
 | darling_core | 0.24.1 | MIT | MIT | https://crates.io/crates/darling_core/0.24.1 |
 | darling_macro | 0.24.1 | MIT | MIT | https://crates.io/crates/darling_macro/0.24.1 |
-| dbpf | 0.12.0 | MIT | MIT | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
+| dbpf | 0.12.0 | MIT | MIT | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/deranged/0.5.9 |
 | digest | 0.10.7 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/digest/0.10.7 |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/displaydoc/0.2.7 |
@@ -74,7 +74,6 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | MIT | https://crates.io/crates/fastrand/2.5.0 |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/fdeflate/0.3.7 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/flate2/1.1.11 |
-| foldhash | 0.1.5 | Zlib | Zlib | https://crates.io/crates/foldhash/0.1.5 |
 | foldhash | 0.2.0 | Zlib | Zlib | https://crates.io/crates/foldhash/0.2.0 |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/form_urlencoded/1.2.3 |
 | generic-array | 0.14.7 | MIT | MIT | https://crates.io/crates/generic-array/0.14.7 |
@@ -83,7 +82,7 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | gltf-derive | 1.4.1 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/gltf-derive/1.4.1 |
 | gltf-json | 1.4.1 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/gltf-json/1.4.1 |
 | goblin | 0.9.3 | MIT | MIT | https://crates.io/crates/goblin/0.9.3 |
-| hashbrown | 0.15.5 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/hashbrown/0.15.5 |
+| hashbrown | 0.16.1 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/hashbrown/0.16.1 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/hashbrown/0.17.2 |
 | heck | 0.5.0 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/heck/0.5.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/hex/0.4.3 |
@@ -115,7 +114,7 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | litemap | 0.8.3 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/litemap/0.8.3 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/lock_api/0.4.14 |
 | log | 0.4.35 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/log/0.4.35 |
-| lru | 0.12.5 | MIT | MIT | https://crates.io/crates/lru/0.12.5 |
+| lru | 0.16.4 | MIT | MIT | https://crates.io/crates/lru/0.16.4 |
 | maybe-dangling | 0.1.2 | Zlib OR MIT OR Apache-2.0 | MIT | https://crates.io/crates/maybe-dangling/0.1.2 |
 | memchr | 2.8.3 | Unlicense OR MIT | MIT | https://crates.io/crates/memchr/2.8.3 |
 | memmap2 | 0.9.12 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/memmap2/0.9.12 |
@@ -180,11 +179,11 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | rquickjs-sys | 0.14.0 | MIT | MIT | https://crates.io/crates/rquickjs-sys/0.14.0 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | MIT | https://crates.io/crates/rustc-hash/2.1.3 |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/rustversion/1.0.23 |
-| rw4 | 0.12.0 | MIT | MIT | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
+| rw4 | 0.12.0 | MIT | MIT | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
 | same-file | 1.0.6 | Unlicense/MIT | MIT | https://crates.io/crates/same-file/1.0.6 |
 | sc-format | 0.12.0 | MIT | MIT | https://crates.io/crates/sc-format/0.12.0 |
-| sc-map | 0.12.0 | MIT | MIT | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
-| sc-properties | 0.12.0 | MIT | MIT | https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec) |
+| sc-map | 0.12.0 | MIT | MIT | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
+| sc-properties | 0.12.0 | MIT | MIT | https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28) |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/scopeguard/1.2.0 |
 | scroll | 0.12.0 | MIT | MIT | https://crates.io/crates/scroll/0.12.0 |
 | scroll_derive | 0.12.1 | MIT | MIT | https://crates.io/crates/scroll_derive/0.12.1 |
@@ -214,7 +213,7 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | syn | 2.0.119 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/syn/2.0.119 |
 | syn | 3.0.10 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/syn/3.0.10 |
 | synstructure | 0.14.0 | MIT | MIT | https://crates.io/crates/synstructure/0.14.0 |
-| tao | 0.37.3 | Apache-2.0 | Apache-2.0 | https://crates.io/crates/tao/0.37.3 |
+| tao | 0.38.1 | Apache-2.0 | Apache-2.0 | https://crates.io/crates/tao/0.38.1 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/tempfile/3.27.0 |
 | textwrap | 0.16.4 | MIT | MIT | https://crates.io/crates/textwrap/0.16.4 |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/thiserror/1.0.69 |
@@ -228,6 +227,7 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | toml | 0.8.2 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/toml/0.8.2 |
 | toml_datetime | 0.6.3 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/toml_datetime/0.6.3 |
 | toml_edit | 0.20.2 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/toml_edit/0.20.2 |
+| typed-path | 0.13.0 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/typed-path/0.13.0 |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/typeid/1.0.3 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | MIT | https://crates.io/crates/typenum/1.20.1 |
 | unicode-id-start | 1.5.0 | (MIT OR Apache-2.0) AND Unicode-3.0 | MIT, Unicode-3.0 | https://crates.io/crates/unicode-id-start/1.5.0 |
@@ -263,9 +263,12 @@ OpenSCP git revision, plus the seven MIT-licensed `simoder-*` workspace crates:
 | yoke-derive | 0.8.4 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/yoke-derive/0.8.4 |
 | zerofrom | 0.1.8 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/zerofrom/0.1.8 |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/zerofrom-derive/0.1.8 |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT | MIT | https://crates.io/crates/zeroize/1.9.2 |
+| zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | MIT | https://crates.io/crates/zeroize_derive/1.5.0 |
 | zerotrie | 0.2.5 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/zerotrie/0.2.5 |
 | zerovec | 0.11.9 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/zerovec/0.11.9 |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | Unicode-3.0 | https://crates.io/crates/zerovec-derive/0.11.7 |
+| zip | 9.9.0 | MIT | MIT | https://crates.io/crates/zip/9.9.0 |
 | zlib-rs | 0.6.9 | Zlib | Zlib | https://crates.io/crates/zlib-rs/0.6.9 |
 | zmij | 1.0.23 | MIT | MIT | https://crates.io/crates/zmij/1.0.23 |
 | zmij_ecma | 1.0.23 | MIT | MIT | https://crates.io/crates/zmij_ecma/1.0.23 |
@@ -372,7 +375,6 @@ versions are pinned in `Cargo.lock`:
 - **fdeflate 0.3.7** — Authors: The image-rs Developers
 - **find-msvc-tools 0.1.16** — Copyright (c) 2014 Alex Crichton
 - **flate2 1.1.11** — Copyright (c) 2014-2026 Alex Crichton
-- **foldhash 0.1.5** — Copyright (c) 2024 Orson Peters
 - **foldhash 0.2.0** — Copyright (c) 2024 Orson Peters
 - **form_urlencoded 1.2.3** — Copyright (c) 2013-2016 The rust-url developers
 - **generic-array 0.14.7** — Copyright (c) 2015 Bartłomiej Kamiński
@@ -382,7 +384,7 @@ versions are pinned in `Cargo.lock`:
 - **gltf-derive 1.4.1** — Copyright (c) 2016 Vincent Prouillet
 - **gltf-json 1.4.1** — Copyright (c) 2017 The gltf Library Developers
 - **goblin 0.9.3** — Copyright (c) m4b 2016-2024
-- **hashbrown 0.15.5** — Copyright (c) 2016 Amanieu d'Antras
+- **hashbrown 0.16.1** — Copyright (c) 2016 Amanieu d'Antras
 - **hashbrown 0.17.2** — Copyright (c) 2016 Amanieu d'Antras
 - **heck 0.5.0** — Copyright (c) 2015 The Rust Project Developers
 - **hex 0.4.3** — Copyright (c) 2013-2014 The Rust Project Developers.; Copyright (c) 2015-2020 The rust-hex Developers
@@ -417,7 +419,7 @@ versions are pinned in `Cargo.lock`:
 - **litemap 0.8.3** — Copyright © 2020-2024 Unicode, Inc.
 - **lock_api 0.4.14** — Copyright (c) 2016 The Rust Project Developers
 - **log 0.4.35** — Copyright (c) 2014 The Rust Project Developers
-- **lru 0.12.5** — Copyright (c) 2016 Jerome Froelich
+- **lru 0.16.4** — Copyright (c) 2016 Jerome Froelich
 - **lua-src 551.1.1** — Copyright (c) 2020 Aleksandr Orlenko; Copyright © 1994–2017 Lua.org, PUC-Rio.
 - **luajit-src 210.7.5+63c8f1a** — Copyright (c) 2020-2025 Aleksandr Orlenko
 - **luau0-src 0.24.1+luau748** — Copyright (c) 2022-2025 Aleksandr Orlenko (luau-src crate); Copyright (c) 2019-2024 Roblox Corporation; Copyright (c) 1994–2019 Lua.org, PUC-Rio.
@@ -495,7 +497,7 @@ versions are pinned in `Cargo.lock`:
 - **rw4 0.12.0** — Copyright (c) 2026 Fluffy_CX
 - **same-file 1.0.6** — Copyright (c) 2017 Andrew Gallant
 - **sc-format 0.12.0** — Copyright (c) 2026 Fluffy_CX
-- **sc-map 0.12.0** — license declared in Cargo metadata (MIT); copyright/notice retained at https://github.com/Fluffy-SC2013/fluffy-open-scp (commit 0a5b3f8a31ec)
+- **sc-map 0.12.0** — license declared in Cargo metadata (MIT); copyright/notice retained at https://github.com/MiamiCenterPL/fluffy-open-scp (fork commit 057b34bfbb28)
 - **sc-properties 0.12.0** — Copyright (c) 2026 Fluffy_CX
 - **scopeguard 1.2.0** — Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 - **scroll 0.12.0** — Copyright (c) m4b 2016
@@ -528,7 +530,7 @@ versions are pinned in `Cargo.lock`:
 - **syn 2.0.119** — Authors: David Tolnay <dtolnay@gmail.com>
 - **syn 3.0.10** — Authors: David Tolnay <dtolnay@gmail.com>
 - **synstructure 0.14.0** — Copyright 2016 Nika Layzell
-- **tao 0.37.3** — Authors: Tauri Programme within The Commons Conservancy, The winit contributors
+- **tao 0.38.1** — Authors: Tauri Programme within The Commons Conservancy, The winit contributors
 - **tempfile 3.27.0** — Copyright (c) 2015 Steven Allen
 - **textwrap 0.16.4** — Copyright (c) 2016 Martin Geisler
 - **thiserror 1.0.69** — Authors: David Tolnay <dtolnay@gmail.com>
@@ -542,6 +544,7 @@ versions are pinned in `Cargo.lock`:
 - **toml 0.8.2** — Copyright (c) Individual contributors
 - **toml_datetime 0.6.3** — Copyright (c) 2014 Alex Crichton
 - **toml_edit 0.20.2** — Copyright (c) Individual contributors
+- **typed-path 0.13.0** — Authors: Chip Senkbeil <chip@senkbeil.org>
 - **typeid 1.0.3** — Authors: David Tolnay <dtolnay@gmail.com>
 - **typenum 1.20.1** — Copyright (c) 2014 Paho Lurie-Gregg
 - **unicode-id-start 1.5.0** — Copyright © 1991-2023 Unicode, Inc.
@@ -580,9 +583,12 @@ versions are pinned in `Cargo.lock`:
 - **yoke-derive 0.8.4** — Copyright © 2020-2024 Unicode, Inc.
 - **zerofrom 0.1.8** — Copyright © 2020-2024 Unicode, Inc.
 - **zerofrom-derive 0.1.8** — Copyright © 2020-2024 Unicode, Inc.
+- **zeroize 1.9.2** — Copyright (c) 2018-2026 The RustCrypto Project Developers
+- **zeroize_derive 1.5.0** — Copyright (c) 2019-2026 The RustCrypto Project Developers
 - **zerotrie 0.2.5** — Copyright © 2020-2024 Unicode, Inc.
 - **zerovec 0.11.9** — Copyright © 2020-2024 Unicode, Inc.
 - **zerovec-derive 0.11.7** — Copyright © 2020-2024 Unicode, Inc.
+- **zip 9.9.0** — Copyright (c) 2014 Mathijs van de Nes
 - **zlib-rs 0.6.9** — (C) 2024 Trifecta Tech Foundation
 - **zmij 1.0.23** — Authors: David Tolnay <dtolnay@gmail.com>
 - **zmij_ecma 1.0.23** — Authors: David Tolnay <dtolnay@gmail.com>, magic-akari <akari.ccino@gmail.com>
