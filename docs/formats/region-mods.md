@@ -1892,7 +1892,8 @@ a SimCity installation).
   Authored `[[rail]]` intersecting a city plot relocates and rotates `RAIL_PORTAL_ID`
   (`0xA30B4F58`) onto the city-local rail entry; multi-city and mapped regions without
   `routes.toml` synthesize Tier R1 plot anchors (`0x8C9C3F0F`) in `region.state` and `N` low-UID
-  CityBoxes (`0xEAD38A03`) per city state (preserving shipped single-city donor byte parity).
+  CityBoxes (`0xEAD38A03`) per city state (preserving shipped single-city donor byte parity, which now
+  applies only to a locally numbered map with city uid `1026`).
 - Derived F0 terrain synthesis when `terrain.png` is absent (derived artifact recorded, no F0
   entries; city F0 entries fall back to the flat `5696` field); derived control/normal map
   synthesis (artifacts recorded, no derived entries).
