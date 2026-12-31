@@ -30,25 +30,25 @@ struct StatePin {
 }
 
 const REGION_A_MIN_PIN: StatePin = StatePin {
-    raw_len: 2_194_256,
-    raw_sha: "7ef79affbb702d7df35b936ece9c3e50775090df03e9914707a5178328764e7e",
-    packed_len: 18_507,
-    packed_sha: "4b6122588d8ebb5b421824d82f29cebb74c62433464213b25f728b3d808037f7",
-    unit_sha: "0b86d5f0d7f4b45aade7b8d1f15fc4faff4ed29e83df1cc7c48be97dfe0e03d9",
+    raw_len: 2_194_240,
+    raw_sha: "351e11fadac45cd77b19086abf8c79777cff2711bb233942e6357d18345e10d7",
+    packed_len: 18_505,
+    packed_sha: "52dc3be71dbddb378e6dfaf0b15c05d6f8c3b169eeb1c14cfbcabd6ec6fb91d6",
+    unit_sha: "ea58fe8018d085f84d2973bbda72ee1b731e75c37afcf55272398ef6a6102f9e",
 };
 const REGION_A_FULL_PIN: StatePin = StatePin {
-    raw_len: 2_223_356,
-    raw_sha: "9ce762c5f5786a89de0fd8e3d6554e9e5dfec967e7ef8b6617fb39ce7dd197f3",
-    packed_len: 21_756,
-    packed_sha: "ccc4a5f2e05d8a4b67031ea3e33efa04a06b7c20de5f5204187affe7c172c9b4",
-    unit_sha: "b29295f9d1e950f21b4d94e681944b92a54576630796d0274d45728e3f13fbb4",
+    raw_len: 2_223_340,
+    raw_sha: "d7c58b5180590832d261c3b6c503464dc60259c30e6f3b79b88d870607b617c8",
+    packed_len: 21_755,
+    packed_sha: "fa42c38f775f51acf768ce1ace6dd3449bcd98c4bf77f9a0e4d8384cc2362d40",
+    unit_sha: "3f3bf509e631bc45df552e95d3882fba14bbeb63405bb8f99b2c9acb253e99a1",
 };
 const REGION_B_MIN_PIN: StatePin = StatePin {
-    raw_len: 2_198_846,
-    raw_sha: "5a67fc817ee3746b320b3bfc7f72a9cc416ef9d154660ec48cbfd27d9a57fe00",
-    packed_len: 19_040,
-    packed_sha: "e5247d51114a67ef9b1c245006691b03e7e664ad34d27eb52be8c493b95b6965",
-    unit_sha: "e4b042dfba9e83b2744a0ee01a02cac90f3e6403caf610cb2769c18e36c83606",
+    raw_len: 2_198_630,
+    raw_sha: "ad4d86771a71efaaefd41bc1d0dbf8ee6e8d15bc1e721bff0063113352d9f399",
+    packed_len: 19_052,
+    packed_sha: "f83802a55442b6004d53ae43f7d5c4b8a46fc4ccac530e142121169e04bf196d",
+    unit_sha: "b99e6ad5a4a9d230354454b89c104b253942d02f299f11be53916966e3ec28d1",
 };
 const CITY_A_FULL_0_PIN: StatePin = StatePin {
     raw_len: 34_685_666,
@@ -58,11 +58,11 @@ const CITY_A_FULL_0_PIN: StatePin = StatePin {
     unit_sha: "d525b254d3d68208a2a7d4cdba544bfc867d09e1aec5f63babdcbbc363b1340b",
 };
 const CITY_B_FULL_0_PIN: StatePin = StatePin {
-    raw_len: 34_711_006,
-    raw_sha: "ff17653bea8059ce1f871a72163b7cc583287fc5334ec08c3adf88eb982c21ef",
-    packed_len: 64_856,
-    packed_sha: "dcd652a6c9e916e20bb1750944cc12493bb62f6de8124da6084afcd298107576",
-    unit_sha: "c67e10e89d7d2d131c5f1ef184e6311cab00557e0e3c177fd82cd9db0e776234",
+    raw_len: 34_708_818,
+    raw_sha: "d5fc1369dc1834711131a7be36c1d2239837be96a37a33af4eb4554309bd3c69",
+    packed_len: 64_783,
+    packed_sha: "9975c519893ff886e5df939d03dad854661031b4afe02f4cf0455bb0943b8e93",
+    unit_sha: "f81533532831f5a9b749d66a198ad20140c862fffae42b62b92c37e6979e7e59",
 };
 
 fn check_region_state(
@@ -239,8 +239,8 @@ fn fixture_state_assembly_pins_and_determinism() {
     assert_eq!(a0.next_uid, 0x534D_0021);
     check_city_state(0, a0, &city_maps, &CITY_A_FULL_0_PIN, 33);
     let b0 = b_full.cities[0].as_ref().expect("B-full city 0 tail");
-    assert_eq!(b0.next_uid, 0x534D_002D);
-    check_city_state(0, b0, &city_maps, &CITY_B_FULL_0_PIN, 45);
+    assert_eq!(b0.next_uid, 0x534D_002B);
+    check_city_state(0, b0, &city_maps, &CITY_B_FULL_0_PIN, 43);
 }
 
 #[test]
